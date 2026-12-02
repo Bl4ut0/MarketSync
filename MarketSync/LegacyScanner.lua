@@ -27,6 +27,32 @@ local function Emit(event, reason)
     if event == "finish" or event == "cancel" then S.ObservationScanID = nil end
 end
 
+-- Largest stack the item can be listed in, or nil when the client has not
+-- loaded the item yet.
+local function MaxStack(itemID)
+    local getInfo = (MarketSync.GetItemInfo) or (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    if type(getInfo) ~= "function" then return nil end
+    local ok, _, _, _, _, _, _, _, stack = pcall(getInfo, itemID)
+    stack = ok and tonumber(stack) or nil
+    return (stack and stack > 0) and stack or nil
+end
+
+-- A legacy row is trusted only when its parts describe one auction: the link
+-- (when present) names the same item as the row's item ID, and the quantity
+-- fits the item's stack size. Rows read before the client finished loading
+-- them can mix values, e.g. a recipe (stack 1) reported as 3 or 7 units,
+-- which divides its price by that count.
+local function RowIsConsistent(itemID, link, count)
+    if type(link) == "string" then
+        local linkID = tonumber(link:match("item:(%d+)"))
+        if linkID and linkID ~= itemID then return false end
+    end
+    local stack = MaxStack(itemID)
+    if stack and count > stack then return false end
+    return true
+end
+S.LegacyRowIsConsistent = RowIsConsistent
+
 local function Start(label, mode)
     S.Generation = (S.Generation or 0) + 1
     S.Active = true
@@ -46,6 +72,7 @@ local function Start(label, mode)
     legacy.terms, legacy.termIndex, legacy.exactSearch = nil, nil, false
     legacy.requestID = legacy.requestID + 1
     legacy.data, legacy.keys = {}, {}
+    legacy.deferred, legacy.rejected, legacy.unloaded = nil, 0, 0
     if mode == "search" then
         S.LiveSearchResults = {}
         S.LiveSearchProgress = { completed = 0, total = 1, state = "scanning" }
@@ -62,6 +89,7 @@ end
 local function Finish()
     local mode = legacy.mode
     local scope = S.ScanScope
+    local skipped = (tonumber(legacy.rejected) or 0) + (tonumber(legacy.unloaded) or 0)
     if mode == "search" then
         if S.LiveSearchProgress then S.LiveSearchProgress.state = "complete" end
         S.LiveSearchAt = GetTime()
@@ -89,6 +117,9 @@ local function Finish()
     legacy.mode, legacy.waiting, legacy.data, legacy.keys = nil, false, nil, nil
     legacy.requestID = legacy.requestID + 1
     S.Status = mode == "full" and "Full Scan Complete" or "Scan Complete"
+    if skipped > 0 then
+        S.Status = S.Status .. string.format(" (%d unreadable auction%s skipped)", skipped, skipped == 1 and "" or "s")
+    end
     if MarketSync.InvalidateIndexCache then MarketSync.InvalidateIndexCache() end
     if scope ~= "neutral" and MarketSyncDB and MarketSyncDB.PassiveSync and MarketSync.SendAdvertisement then
         After(2, function() MarketSync.SendAdvertisement() end)
@@ -105,6 +136,7 @@ local function ReadSearchRow(index)
     if not itemID or not count or count < 1 or not buyout or buyout < 1 then return end
     if (UnitName and owner==UnitName("player")) or tonumber(bidAmount)==buyout
         or (saleStatus and saleStatus ~= 0) then return end
+    if not RowIsConsistent(itemID, link, count) then return end
     local suffix = Suffix(link)
     -- Group only identical variants, stack sizes and exact buyout amounts.
     local identity = table.concat({itemID, suffix, count, buyout}, ":")
@@ -209,7 +241,8 @@ Suffix = function(link)
     return tonumber(fields[8]) or 0
 end
 
-local function ReadRow(index, targetID, targetSuffix)
+
+local function ReadRow(index, targetID, targetSuffix, secondPass)
     local name, texture, count, quality, _, level, _, _, _, buyout,
         _, _, _, _, _, _, itemID = GetAuctionItemInfo("list", index)
     local link = GetAuctionItemLink and GetAuctionItemLink("list", index) or nil
@@ -217,6 +250,18 @@ local function ReadRow(index, targetID, targetSuffix)
     count, buyout = tonumber(count), tonumber(buyout)
     if not itemID or (targetID and itemID ~= targetID) or not count or count <= 0
         or not buyout or buyout <= 0 then return end
+    -- A full scan reads a row only once the game has loaded it (as Auctionator
+    -- does); rows without a link yet are read again after their data arrives.
+    if legacy.mode == "full" and not link and not secondPass then
+        legacy.deferred = legacy.deferred or {}
+        legacy.deferred[#legacy.deferred + 1] = index
+        if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, itemID) end
+        return
+    end
+    if not RowIsConsistent(itemID, link, count) then
+        legacy.rejected = (legacy.rejected or 0) + 1
+        return
+    end
     local suffix = Suffix(link)
     if targetSuffix and targetSuffix ~= 0 and suffix ~= targetSuffix then return end
     local key = suffix ~= 0 and string.format("p:%d:%d", itemID, suffix) or tostring(itemID)
@@ -469,6 +514,7 @@ local function ReadMultiRow(index)
     -- Bid-only and already-sold auctions have no buyout a player can use.
     if itemID ~= entry.itemID or not count or count < 1 or not buyout or buyout < 1 then return end
     if saleStatus and saleStatus ~= 0 then return end
+    if not RowIsConsistent(itemID, link, count) then return end
     local suffix = Suffix(link)
     if entry.itemSuffix and entry.itemSuffix ~= 0 and suffix ~= entry.itemSuffix then return end
     local mine = UnitName and owner ~= nil and owner == UnitName("player") or false
@@ -797,6 +843,36 @@ HandleEvent = function(_, event)
                 Notify()
                 Query(legacy.query, 0, false)
             else Finish() end
+            return
+        end
+        -- Full scan: rows the game had not loaded are read once their item
+        -- data arrives. Up to three short waits; rows still unloaded are
+        -- skipped rather than recorded with possibly mixed values.
+        if legacy.mode == "full" and legacy.deferred and #legacy.deferred > 0 then
+            local pending, waits = legacy.deferred, 0
+            legacy.deferred = nil
+            local requestID = legacy.requestID
+            local function SecondPass()
+                if not S.Active or S.Generation ~= generation or legacy.requestID ~= requestID then return end
+                local still = {}
+                for _, i in ipairs(pending) do
+                    local link = GetAuctionItemLink and GetAuctionItemLink("list", i) or nil
+                    if link then ReadRow(i, nil, nil, true) else still[#still + 1] = i end
+                end
+                pending = still
+                waits = waits + 1
+                if #pending > 0 and waits < 3 then
+                    S.Status = string.format("Waiting for item data (%d auctions)...", #pending)
+                    Notify()
+                    After(2, SecondPass)
+                    return
+                end
+                legacy.unloaded = #pending
+                ReadBatch()
+            end
+            S.Status = string.format("Waiting for item data (%d auctions)...", #pending)
+            Notify()
+            After(1, SecondPass)
             return
         end
         SaveRows(function()

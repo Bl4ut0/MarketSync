@@ -353,6 +353,12 @@ local function PopulateAddonSettings(panel)
             if val and MarketSync.PreloadKeptSource then MarketSync.PreloadKeptSource() end
         end)
 
+    local chkKeepGuild = CreateOptCheckbox(cardMemory, 300, -88, "Keep Guild Index Loaded",
+        "In Low RAM mode, keep the Guild page's search index loaded so it opens instantly. Guild sync does not need this: it always reads your saved guild data directly.",
+        "LowRamKeepGuild", false, function(val)
+            if val and MarketSync.LoadGuildCache then MarketSync.LoadGuildCache() end
+        end)
+
     chkStartup = CreateOptCheckbox(cardMemory, 16, -88, "Pre-Build Search Index on Startup",
         "Pre-indexes stored auction data shortly after login. When Low RAM mode is enabled, on-demand indexing is recommended instead.",
         "BuildCacheOnStartup", false, function(val)
@@ -428,11 +434,13 @@ local function PopulateAddonSettings(panel)
         if isLowRam then
             if chkStartup then chkStartup:Hide() end
             chkKeepMain:Show()
+            chkKeepGuild:Show()
             speedHeader:ClearAllPoints()
             speedHeader:SetPoint("TOPLEFT", 16, -122)
             cardMemory:SetHeight(220)
         else
             chkKeepMain:Hide()
+            chkKeepGuild:Hide()
             if chkStartup then chkStartup:Show() end
             speedHeader:ClearAllPoints()
             speedHeader:SetPoint("TOPLEFT", 16, -122)
@@ -443,9 +451,59 @@ local function PopulateAddonSettings(panel)
     table.insert(refreshControls, UpdateMemoryCardLayout)
 
     -- ================================================================
+    -- CARD: SAVED HISTORY (History kept preference)
+    -- ================================================================
+    local cardHistory = CreateCard(565, 118, cardMemory, -16)
+
+    local hHistory = cardHistory:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    hHistory:SetPoint("TOPLEFT", 16, -14)
+    hHistory:SetText("|cffffd700Saved History|r")
+
+    local sHistory = cardHistory:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    sHistory:SetPoint("TOPLEFT", hHistory, "BOTTOMLEFT", 0, -6)
+    sHistory:SetText("How much price history MarketSync keeps in your saved data. Smaller settings use less disk and memory.")
+
+    local historyHeader = cardHistory:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    historyHeader:SetPoint("TOPLEFT", 16, -56)
+    historyHeader:SetText("|cffffd700History Kept:|r")
+
+    local historyDesc = cardHistory:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    historyDesc:SetPoint("TOPLEFT", historyHeader, "BOTTOMLEFT", 0, -10)
+    historyDesc:SetWidth(533)
+    historyDesc:SetJustifyH("LEFT")
+
+    local historyDropdown = CreateFrame("Frame", "MarketSyncAddonHistoryKeptDropdown", cardHistory, "UIDropDownMenuTemplate")
+    historyDropdown:SetPoint("LEFT", historyHeader, "RIGHT", -10, -2)
+    if UIDropDownMenu_SetWidth then UIDropDownMenu_SetWidth(historyDropdown, 110) end
+
+    local function ShowHistoryChoice(key)
+        local preset = MarketSync.HISTORY_PRESETS[key]
+        if not preset then return end
+        if UIDropDownMenu_SetText then UIDropDownMenu_SetText(historyDropdown, preset.label) end
+        historyDesc:SetText("|cff888888" .. preset.desc .. "|r")
+    end
+    if UIDropDownMenu_Initialize then
+        UIDropDownMenu_Initialize(historyDropdown, function()
+            for _, key in ipairs(MarketSync.HISTORY_PRESET_ORDER) do
+                local preset = MarketSync.HISTORY_PRESETS[key]
+                local info = UIDropDownMenu_CreateInfo()
+                info.text, info.value = preset.label, key
+                info.checked = MarketSync.GetHistoryKept() == key
+                info.func = function()
+                    MarketSync.SetHistoryKept(key)
+                    ShowHistoryChoice(key)
+                    if CloseDropDownMenus then CloseDropDownMenus() end
+                end
+                if UIDropDownMenu_AddButton then UIDropDownMenu_AddButton(info) end
+            end
+        end)
+    end
+    table.insert(refreshControls, function() ShowHistoryChoice(MarketSync.GetHistoryKept()) end)
+
+    -- ================================================================
     -- CARD 2: PROFESSIONS & CRAFTING (Out of Beta!)
     -- ================================================================
-    local cardProf = CreateCard(565, 100, cardMemory, -16)
+    local cardProf = CreateCard(565, 100, cardHistory, -16)
 
     local hProf = cardProf:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hProf:SetPoint("TOPLEFT", 16, -14)
@@ -1190,9 +1248,14 @@ function MarketSync.DownsampleRetention(onComplete)
     end
 
     local currentDay = MarketSync.GetCurrentScanDay and MarketSync.GetCurrentScanDay() or math.floor(time() / 86400)
-    local hotDays = MarketSync.RETENTION_HOT_DAYS or 7
-    local warmDays = MarketSync.RETENTION_WARM_DAYS or 30
-    local coldDays = MarketSync.RETENTION_COLD_DAYS or 180
+    -- The "History kept" preference sets the three tier lengths.
+    local hotDays, warmDays, coldDays
+    if MarketSync.GetRetentionDays then
+        hotDays, warmDays, coldDays = MarketSync.GetRetentionDays()
+    end
+    hotDays = hotDays or MarketSync.RETENTION_HOT_DAYS or 7
+    warmDays = warmDays or MarketSync.RETENTION_WARM_DAYS or 30
+    coldDays = coldDays or MarketSync.RETENTION_COLD_DAYS or 180
 
     local hotCutoff  = currentDay - hotDays
     local warmCutoff = currentDay - warmDays
@@ -1211,7 +1274,10 @@ function MarketSync.DownsampleRetention(onComplete)
 
     local co = coroutine.create(function()
         local i = 0
-        for _, marketStore in ipairs({realmDB.PersonalData, realmDB.GuildData or {}}) do
+        -- Archived older history (MarketSyncHistory) follows the same tiers once loaded.
+        local retentionStores = {realmDB.PersonalData, realmDB.GuildData or {}}
+        for _, archived in ipairs(MarketSync.GetArchivedStores and MarketSync.GetArchivedStores() or {}) do retentionStores[#retentionStores + 1] = archived end
+        for _, marketStore in ipairs(retentionStores) do
             for dbKey, data in pairs(marketStore) do
                 if type(data) == "table" and data.h then
                     local weeklyBuckets = {}
@@ -1314,6 +1380,9 @@ function MarketSync.DownsampleRetention(onComplete)
                 if i % 500 == 0 then coroutine.yield() end
             end
 
+        end
+        if purgedVariantCount > 0 and MarketSync.InvalidateSyncCounts then
+            MarketSync.InvalidateSyncCounts()
         end
         if purgedVariantCount > 0 and MarketSync.InvalidateIndexCache then
             MarketSync.InvalidateIndexCache()
@@ -1442,15 +1511,29 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
                     MarketSync.LogCacheEvent(string.format("|cffffff00[Data Pack]|r Removed %d pack rows from synced guild data.", removed))
                 end
             end
-            if MarketSync.EnsureCurrentDataPack then
-                MarketSync.EnsureCurrentDataPack()
+            -- No pack preload here: the Data Pack loads only when a price lookup finds
+            -- nothing scanned for the item (GetItemPriceAndScanInfo with allowDataPack).
+        end)
+
+        -- STAGE 1.6: one-time removal of your own scans that older versions copied
+        -- into GuildData (they live in PersonalData). Runs in small steps.
+        C_Timer.After(20, function()
+            if not MarketSync.RemovePersonalCopiesFromGuild then return end
+            local function Step()
+                local ok, done = pcall(MarketSync.RemovePersonalCopiesFromGuild, nil, 300)
+                if not ok then
+                    if MarketSync.Debug then MarketSync.Debug("Guild copy cleanup: " .. tostring(done)) end
+                elseif not done then
+                    C_Timer.After(0.05, Step)
+                end
             end
+            Step()
         end)
 
         -- STAGE 2: Passive sync (45s) - sets up guild advertisement ticker
         C_Timer.After(45, function()
             -- ... (rest of stage 2)
-            MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName()
+            MarketSync.myRealm = MarketSync.GetAuctionRealm()
             MarketSync.StartPassiveSync()
             if MarketSyncDB and MarketSyncDB.DebugMode then
                 print("|cFF00FF00[MarketSync]|r Stage 2: Passive sync started (45s)")

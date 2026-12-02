@@ -254,14 +254,30 @@ end
 
 -- Use the existing realm wire field for a fail-closed faction boundary. Older
 -- clients reject the qualified realm rather than importing the wrong market.
+-- The realm part of the sync market. Forever does not expose a realm name, so
+-- this is the ruleset there (pvp, normal, ...), the same market the saved data
+-- is keyed by. nil means the market is not known yet (early login).
+function MarketSync.GetSyncRealmName()
+    return MarketSync.myRealm or MarketSync.GetAuctionRealm()
+end
+
 function MarketSync.GetSyncMarketRealm()
-    local realm = MarketSync.myRealm or GetNormalizedRealmName() or GetRealmName()
+    local realm = MarketSync.GetSyncRealmName()
     return tostring(realm or "Unknown") .. "@" .. MarketSync.GetPlayerMarketFaction()
+end
+
+-- True when this client knows its sync market. A client that does not must stay
+-- quiet instead of advertising "Unknown@..." to peers.
+function MarketSync.HasSyncMarket()
+    return MarketSync.GetSyncRealmName() ~= nil and MarketSync.GetPlayerMarketFaction() ~= "Unknown"
 end
 
 function MarketSync.IsSameSyncMarketRealm(remote, localRealm)
     if type(remote) ~= "string" or remote == "" then return false end
     local realm, faction = remote:match("^(.+)@([^@]+)$")
+    -- An "Unknown" market never matches anyone.
+    if not realm or string.lower(realm) == "unknown" then return false end
+    localRealm = localRealm or MarketSync.GetSyncRealmName()
     local localFaction = MarketSync.GetPlayerMarketFaction()
     return localFaction ~= "Unknown" and faction == localFaction
         and MarketSync.IsSameSyncRealm(realm, localRealm)
@@ -1406,6 +1422,39 @@ MarketSync.RETENTION_HOT_DAYS  = 7    -- Full 30-min resolution (synced)
 MarketSync.RETENTION_WARM_DAYS = 30   -- Daily summaries (local)
 MarketSync.RETENTION_COLD_DAYS = 180  -- Weekly summaries (local, 6 months)
 
+-- "History kept" preference (MarketSyncDB.HistoryKept). Full matches the
+-- constants above. Smaller presets keep less saved data: the tiers shrink and a
+-- Data Pack import carries fewer days of history (importDays; 0 = latest price only).
+MarketSync.HISTORY_PRESETS = {
+    light    = { label = "Light",    hot = 3, warm = 7,  cold = 30,  importDays = 0,
+                 desc = "Smallest saved data: 3 days of detail, daily summaries to 7 days, weekly to 30 days. Data Pack imports keep the latest price only." },
+    standard = { label = "Standard", hot = 7, warm = 30, cold = 90,  importDays = 1,
+                 desc = "7 days of detail, daily summaries to 30 days, weekly to 90 days. Data Pack imports keep the latest price and its day." },
+    full     = { label = "Full",     hot = 7, warm = 30, cold = 180, importDays = 3,
+                 desc = "7 days of detail, daily summaries to 30 days, weekly to 180 days. Data Pack imports keep the latest price and 3 days of history." },
+}
+MarketSync.HISTORY_PRESET_ORDER = { "light", "standard", "full" }
+
+function MarketSync.GetHistoryKept()
+    local key = MarketSyncDB and MarketSyncDB.HistoryKept
+    if type(key) == "string" and MarketSync.HISTORY_PRESETS[key] then return key end
+    return "full"
+end
+
+function MarketSync.GetRetentionDays()
+    local preset = MarketSync.HISTORY_PRESETS[MarketSync.GetHistoryKept()]
+    return preset.hot, preset.warm, preset.cold, preset.importDays
+end
+
+-- Applies a preset. Shrinking takes effect on the next retention pass, which
+-- is started here so saved data trims without waiting for the timer.
+function MarketSync.SetHistoryKept(key)
+    if not MarketSync.HISTORY_PRESETS[key] or not MarketSyncDB then return false end
+    MarketSyncDB.HistoryKept = key
+    if MarketSync.DownsampleRetention then MarketSync.DownsampleRetention() end
+    return true
+end
+
 -- Each price key (including p:itemID:suffix) has at most one observation per
 -- half-hour bucket. Replacing a repeat scan prevents unbounded hot histories.
 function MarketSync.UpsertScanBucket(histStr, bucketOffset, price, quantity)
@@ -1685,6 +1734,42 @@ end
 -- ================================================================
 -- PRICE AND AGE HELPERS (ROUTED THROUGH PROVIDER)
 -- ================================================================
+-- When a row was last observed, from whichever time field it carries.
+function MarketSync.GetEntryObservedTime(entry)
+    if type(entry) ~= "table" then return nil end
+    local bucket = tonumber(entry.latestBucket)
+    return tonumber(entry.observedAt)
+        or (bucket and bucket > 0 and MarketSync.ScanDayToTimestamp
+            and (MarketSync.ScanDayToTimestamp(math.floor(bucket / 48)) + (bucket % 48) * 1800))
+        or (tonumber(entry.d) and tonumber(entry.d) > 0 and MarketSync.ScanDayToTimestamp
+            and MarketSync.ScanDayToTimestamp(entry.d))
+        or nil
+end
+
+-- The row to price an item from: the newer of this client's own scan and guild
+-- data. Guild wins only when strictly newer, and a row with no price or history
+-- never beats one that has them. Tooltips, the crafting window and Processing
+-- all use this, so they show the same price.
+function MarketSync.PickNewestMarketEntry(realmDB, dbKey)
+    if type(realmDB) ~= "table" or dbKey == nil then return nil end
+    local function Usable(entry)
+        if type(entry) ~= "table" then return false end
+        if tonumber(entry.m) and tonumber(entry.m) > 0 then return true end
+        return type(entry.h) == "table" and next(entry.h) ~= nil
+    end
+    local personal = realmDB.PersonalData and realmDB.PersonalData[dbKey]
+    local guild = realmDB.GuildData and realmDB.GuildData[dbKey]
+    local personalOK, guildOK = Usable(personal), Usable(guild)
+    if personalOK and guildOK then
+        local guildTime = MarketSync.GetEntryObservedTime(guild) or 0
+        local personalTime = MarketSync.GetEntryObservedTime(personal) or 0
+        return guildTime > personalTime and guild or personal
+    end
+    if personalOK then return personal end
+    if guildOK then return guild end
+    return nil
+end
+
 function MarketSync.GetAuctionPrice(itemLink)
     if MarketSync.Provider and MarketSync.Provider.GetPrice then
         local price = MarketSync.Provider.GetPrice(itemLink)
@@ -1710,7 +1795,7 @@ function MarketSync.GetAuctionPrice(itemLink)
             or (id and (type(itemLink) == "number" or tostring(itemLink):match("^%d+$")
                 or tostring(itemLink):match("item:%d+")) and tostring(id))
             or tostring(itemLink)
-        local entry = (realmDB.GuildData and realmDB.GuildData[dbKey]) or realmDB.PersonalData[dbKey]
+        local entry = MarketSync.PickNewestMarketEntry(realmDB, dbKey)
         if entry then
             if entry.m and entry.m > 0 then
                 return entry.m
@@ -1769,7 +1854,7 @@ function MarketSync.GetAuctionAge(itemLink)
             or (id and (type(itemLink) == "number" or tostring(itemLink):match("^%d+$")
                 or tostring(itemLink):match("item:%d+")) and tostring(id))
             or tostring(itemLink)
-        local entry = (realmDB.GuildData and realmDB.GuildData[dbKey]) or realmDB.PersonalData[dbKey]
+        local entry = MarketSync.PickNewestMarketEntry(realmDB, dbKey)
         if entry then
             local scanTime = tonumber(entry.observedAt) or (entry.d and MarketSync.ScanDayToTimestamp(entry.d))
             return scanTime and math.max(0, time() - scanTime) / 86400 or nil
@@ -2439,12 +2524,152 @@ function MarketSync.EnsureCurrentDataPack(opts)
 end
 
 -- Data Pack price for one item in this character's market, read straight from
--- the MarketSyncData add-on. Pack rows are never copied into MarketSync's own
--- data, so guild sync and uploads can't pass them on as scans. The first
--- call loads this character's matching market/region pack; later calls reuse it.
+-- the MarketSyncData add-on. Reading never copies anything. Only
+-- ImportDataPackRows (after the user confirms) writes pack rows into
+-- PersonalData, tagged source = "Data Pack" so guild sync and uploads never
+-- pass them on as scans. The first call loads this character's matching
+-- market/region pack; later calls reuse it.
 local dataPackMarketKey, dataPackPrices, dataPackNextTry = nil, nil, 0
 function MarketSync.ResetDataPackCache()
     dataPackMarketKey, dataPackPrices, dataPackNextTry = nil, nil, 0
+end
+
+-- True once a Data Pack has been loaded for this market (for example by
+-- visiting Analytics). Tooltips check this so they never trigger a load.
+function MarketSync.IsDataPackLoaded()
+    return dataPackPrices ~= nil
+end
+
+-- Loads the Data Pack into memory now (Analytics asks first). Returns true when
+-- it is loaded. Reading any row fills the same cache the tooltips use.
+function MarketSync.LoadDataPackNow()
+    if MarketSync.IsDataPackLoaded() then return true end
+    dataPackNextTry = 0
+    MarketSync.GetDataPackPrice("0")
+    return MarketSync.IsDataPackLoaded()
+end
+
+-- Copies Data Pack prices that are newer than this client's own rows into the
+-- personal scan data, tagged source = "Data Pack". Tagged rows show that origin
+-- in tooltips and never enter guild data or sync (see MergePersonalIntoGuild).
+-- Real scans replace a tagged row. Returns the number of rows written.
+function MarketSync.ImportDataPackRows()
+    if not MarketSync.LoadDataPackNow() then return 0 end
+    local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
+    if not realmDB or type(dataPackPrices) ~= "table" then return 0 end
+    realmDB.PersonalData = realmDB.PersonalData or {}
+    local importDays = select(4, MarketSync.GetRetentionDays())
+    importDays = tonumber(importDays) or 0
+    local imported = 0
+    for key, rec in pairs(dataPackPrices) do
+        local m = type(rec) == "table" and tonumber(rec.m)
+        local t = type(rec) == "table" and tonumber(rec.t)
+        if m and m > 0 and t and t > 0 then
+            local existing = realmDB.PersonalData[key]
+            local existingTime = existing and tonumber(existing.observedAt) or 0
+            -- Your own scans are never overwritten or tagged, so they keep syncing.
+            -- Only empty rows and older pack rows are written.
+            if not existing or (existing.source == "Data Pack" and t > existingTime) then
+                local row = existing or { h = {}, vh = {} }
+                row.m = m
+                row.d = math.floor(t / 86400)
+                row.observedAt = t
+                row.source = "Data Pack"
+                -- Carry the newest days of pack history, as many as the
+                -- "History kept" preference allows (none for Light).
+                if importDays > 0 and type(rec.h) == "table" then
+                    row.h = row.h or {}
+                    for dayKey, histStr in pairs(rec.h) do
+                        local day = tonumber(dayKey)
+                        if day and type(histStr) == "string" and histStr ~= ""
+                            and day <= row.d and day > row.d - importDays then
+                            row.h[tostring(day)] = histStr
+                        end
+                    end
+                end
+                realmDB.PersonalData[key] = row
+                imported = imported + 1
+            end
+        end
+    end
+    return imported
+end
+
+-- Asks before loading the Data Pack. The core add-on's X-PackDate says which
+-- pack is available, and the prompt tells the user to /reload to free memory.
+function MarketSync.ConfirmDataPackLoad(onAccept)
+    local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+    local packDate = getMeta and getMeta("MarketSyncData", "X-PackDate") or "unknown date"
+    StaticPopupDialogs["MARKETSYNC_CONFIRM_DATAPACK_LOAD"] = {
+        text = "Load the MarketSync Data Pack (%s) into memory? It uses a large amount of memory. Type /reload when you finish to free it.",
+        button1 = "Load",
+        button2 = CANCEL or "Cancel",
+        OnAccept = function() if onAccept then onAccept() end end,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+        preferredIndex = 3,
+    }
+    StaticPopup_Show("MARKETSYNC_CONFIRM_DATAPACK_LOAD", packDate)
+end
+
+-- On login, offer a Data Pack that has newer scan data than this client's last
+-- full scan. It is asked once per pack build; OK imports it, and /reload frees
+-- the memory when you are done.
+function MarketSync.CheckDataPackOnStartup()
+    local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+    if not getMeta then return end
+    -- Compare the pack's newest collection time with the newest full data on
+    -- this client. That is either our own last full scan (FullScanTime) or the
+    -- guild sync's freshest full data (SwarmTSF), whichever is newer. Partial
+    -- scans don't update the blocks, so they don't count.
+    local packTime = tonumber(getMeta("MarketSyncData", "X-PackLastSlot"))
+        or tonumber(getMeta("MarketSyncData", "X-PackTime"))
+    if not packTime or packTime <= 0 then return end
+    local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
+    local localTime = math.max(
+        tonumber(realmDB and realmDB.FullScanTime) or 0,
+        tonumber(realmDB and realmDB.SwarmTSF) or 0)
+    if packTime <= localTime then return end
+    if MarketSyncDB and MarketSyncDB.DataPackPromptedTime == packTime then return end
+    if MarketSyncDB then MarketSyncDB.DataPackPromptedTime = packTime end
+
+    local packDate = getMeta("MarketSyncData", "X-PackDate") or "unknown date"
+    StaticPopupDialogs["MARKETSYNC_DATAPACK_NEWER"] = {
+        text = "A MarketSync Data Pack with newer scan data (%s) was found. Press OK to import it, then /reload when you finish to free memory.",
+        button1 = OKAY or "OK",
+        button2 = CANCEL or "Cancel",
+        OnAccept = function()
+            local count = MarketSync.ImportDataPackRows and MarketSync.ImportDataPackRows() or 0
+            StaticPopupDialogs["MARKETSYNC_DATAPACK_UNLOAD"] = {
+                text = "Imported %d prices from the Data Pack. Type /reload to unload the pack and free its memory.",
+                button1 = OKAY or "OK",
+                timeout = 0,
+                whileDead = true,
+                hideOnEscape = true,
+                preferredIndex = 3,
+            }
+            StaticPopup_Show("MARKETSYNC_DATAPACK_UNLOAD", count)
+        end,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+        preferredIndex = 3,
+    }
+    StaticPopup_Show("MARKETSYNC_DATAPACK_NEWER", packDate)
+end
+
+if CreateFrame and C_Timer then
+    local startupFrame = CreateFrame("Frame")
+    pcall(startupFrame.RegisterEvent, startupFrame, "PLAYER_LOGIN")
+    startupFrame:SetScript("OnEvent", function(self)
+        self:UnregisterEvent("PLAYER_LOGIN")
+        -- Give the saved realm data a moment to load before comparing dates.
+        C_Timer.After(5, function()
+            local ok, err = pcall(MarketSync.CheckDataPackOnStartup)
+            if not ok then MarketSync.Debug("Data Pack startup check: " .. tostring(err)) end
+        end)
+    end)
 end
 
 function MarketSync.GetDataPackPrice(key)
@@ -2497,39 +2722,54 @@ function MarketSync.GetItemPriceAndScanInfo(keyOrLink, opts)
     local source = nil
     local currentDay = MarketSync.GetCurrentScanDay()
 
-    -- 1. Check the cumulative market quote.
-    local pData = realmDB.GuildData or realmDB.PersonalData
+    -- 1. Personal scan and guild data compete on recency: whichever was seen
+    -- most recently sets the price. Neutral AH never sets the price (step 3
+    -- only shows it on its own line), and the Data Pack only applies when it
+    -- is loaded and newer (step 4).
     local priceKey = suffixKey or itemKey
-    local pEntry = pData and pData[priceKey]
-        or (realmDB.PersonalData and realmDB.PersonalData[priceKey])
-    if pEntry and pEntry.m and pEntry.m > 0 then
+    local function EntryTime(entry)
+        if not entry then return nil end
+        local fromWeb = MarketSync.IsWebAuctionRecord(entry)
+        return tonumber(fromWeb and entry.t or entry.observedAt)
+            or (tonumber(entry.d) and tonumber(entry.d) > 0 and MarketSync.ScanDayToTimestamp(entry.d))
+            or nil
+    end
+    local personalEntry = realmDB.PersonalData and realmDB.PersonalData[priceKey]
+    local guildEntry = realmDB.GuildData and realmDB.GuildData[priceKey]
+    local personalOK = personalEntry and personalEntry.m and personalEntry.m > 0
+    local guildOK = guildEntry and guildEntry.m and guildEntry.m > 0
+    local pEntry
+    if personalOK and guildOK then
+        pEntry = (EntryTime(guildEntry) or 0) > (EntryTime(personalEntry) or 0) and guildEntry or personalEntry
+    else
+        pEntry = personalOK and personalEntry or (guildOK and guildEntry) or nil
+    end
+    if pEntry then
         price = pEntry.m
         local entryDay = tonumber(pEntry.d) or currentDay
         ageDays = math.max(0, currentDay - entryDay)
         local fromWeb = MarketSync.IsWebAuctionRecord(pEntry)
-        scanTime = tonumber(fromWeb and pEntry.t or pEntry.observedAt)
-            or (tonumber(pEntry.d) and tonumber(pEntry.d) > 0 and MarketSync.ScanDayToTimestamp(pEntry.d))
+        scanTime = EntryTime(pEntry)
         if scanTime then ageDays = math.max(0, time() - scanTime) / 86400 end
-        source = fromWeb and "Web" or pEntry.source or "Personal Scan"
+        source = fromWeb and "Web" or pEntry.source or (pEntry == guildEntry and "Guild Data" or "Personal Scan")
     end
 
-    -- 2. Check Provider / LiveStore / Synced Guild Data
-    if not price and MarketSync.Provider and MarketSync.Provider.GetPrice then
+    -- 2. Live guild sync (Provider) takes over only when it was seen more recently.
+    if MarketSync.Provider and MarketSync.Provider.GetPrice then
         local lookupKey = suffixKey or (keyOrLink and tostring(keyOrLink):match("item:%d+") and keyOrLink) or itemKey
         local provPrice = MarketSync.Provider.GetPrice(lookupKey)
         if provPrice and provPrice > 0 then
-            price = provPrice
-            local provAge = MarketSync.Provider.GetPriceAge and MarketSync.Provider.GetPriceAge(lookupKey)
-            if provAge ~= nil then
-                ageDays = math.max(0, math.floor(provAge))
-            end
-            if not scanTime and MarketSync.Provider.GetSnapshot then
-                local snap = MarketSync.Provider.GetSnapshot(lookupKey)
-                if snap and snap.seenAt then
-                    scanTime = snap.seenAt
+            local snap = MarketSync.Provider.GetSnapshot and MarketSync.Provider.GetSnapshot(lookupKey)
+            local snapTime = snap and tonumber(snap.seenAt) or nil
+            if not price or (snapTime and (not scanTime or snapTime > scanTime)) then
+                price = provPrice
+                local provAge = MarketSync.Provider.GetPriceAge and MarketSync.Provider.GetPriceAge(lookupKey)
+                if provAge ~= nil then
+                    ageDays = math.max(0, math.floor(provAge))
                 end
+                scanTime = snapTime or scanTime
+                source = "Guild Sync"
             end
-            source = "Guild Sync"
         end
     end
 
@@ -2552,10 +2792,11 @@ function MarketSync.GetItemPriceAndScanInfo(keyOrLink, opts)
         neutralPrice = nEntry.m
     end
 
-    -- 4. Data Pack, only when nothing was scanned or synced for this item.
-    if not price and not neutralPrice and opts and opts.allowDataPack then
+    -- 4. Data Pack: only when the user has loaded it (Analytics), and only when
+    -- it is newer than the scan or sync price. Tooltips never trigger a load.
+    if opts and opts.allowDataPack and MarketSync.IsDataPackLoaded and MarketSync.IsDataPackLoaded() then
         local packPrice, packTime = MarketSync.GetDataPackPrice(priceKey)
-        if packPrice then
+        if packPrice and (not price or (packTime and (not scanTime or packTime > scanTime))) then
             price = packPrice
             scanTime = packTime
             ageDays = packTime and math.max(0, time() - packTime) / 86400 or nil
@@ -3475,6 +3716,70 @@ function MarketSync.CreateModernTableScrollBar(parent, insetFrame, onPageChanged
 end
 
 -- ================================================================
+-- VIEW ONLINE (deep links into the MarketSync website)
+-- ================================================================
+-- The site's deep link format is /item/<flavor>/<ruleset>/<faction>/<itemKey>
+-- (MarketSyncWeb client/src/lib/deepLink.ts). Override the host with
+-- MarketSyncDB.WebBaseURL.
+MarketSync.WEB_BASE_URL = "https://mstest.bl4ut0.dev"
+
+-- Builds the website link for an item in this character's market, or nil when
+-- the market or item is not known. key is "13464", "p:19999:832" or an item link.
+function MarketSync.BuildWebLink(key)
+    if key == nil then return nil end
+    local text = tostring(key)
+    local itemKey = text:match("^p:(%d+:%d+)$") or text:match("^(%d+:%d+)$")
+        or text:match("item:(%d+)") or text:match("^(%d+)$")
+    if not itemKey then return nil end
+
+    local ctx = MarketSync.GetDataPackMarketContext and MarketSync.GetDataPackMarketContext()
+    if type(ctx) ~= "table" or not ctx.flavor then return nil end
+    local ruleset
+    if ctx.flavor == "forever" then
+        ruleset = ctx.ruleset
+    else
+        ruleset = ctx.realmSlug
+    end
+    ruleset = ruleset and string.lower(tostring(ruleset)):gsub("[^%w%-]", "") or nil
+    local faction = ctx.faction and string.lower(tostring(ctx.faction)) or nil
+    if not ruleset or ruleset == "" or not faction or faction == "unknown" then return nil end
+
+    local base = (MarketSyncDB and MarketSyncDB.WebBaseURL) or MarketSync.WEB_BASE_URL
+    base = tostring(base):gsub("/+$", "")
+    return string.format("%s/item/%s/%s/%s/%s", base, ctx.flavor, ruleset, faction, itemKey)
+end
+
+-- WoW addons cannot open a browser, so show the link in a box to copy.
+function MarketSync.ShowWebLink(key, itemName)
+    local url = MarketSync.BuildWebLink(key)
+    if not url then
+        if MarketSync.Print then MarketSync.Print("No website link is available for this item in this market.") end
+        return nil
+    end
+    StaticPopupDialogs["MARKETSYNC_VIEW_ONLINE"] = {
+        text = "View %s online. Press Ctrl+C to copy this link, then paste it into your browser.",
+        button1 = CLOSE or "Close",
+        hasEditBox = true,
+        editBoxWidth = 330,
+        OnShow = function(self)
+            local box = self.editBox or (self.GetEditBox and self:GetEditBox())
+            if box then
+                box:SetText(url)
+                box:HighlightText()
+                box:SetFocus()
+            end
+        end,
+        EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+        preferredIndex = 3,
+    }
+    StaticPopup_Show("MARKETSYNC_VIEW_ONLINE", itemName or "this item")
+    return url
+end
+
+-- ================================================================
 -- SHARED ITEM CONTEXT MENU
 -- ================================================================
 local globalItemContextMenu = nil
@@ -3539,6 +3844,17 @@ function MarketSync.ShowItemContextMenu(anchorFrame, opts)
                     CloseDropDownMenus()
                     local key = dbKey or (itemID and tostring(itemID)) or itemName
                     MarketSync.ShowAnalytics(key, itemLink, itemName, opts.icon, price)
+                end
+                UIDropDownMenu_AddButton(info, level)
+            end
+
+            if MarketSync.BuildWebLink and MarketSync.BuildWebLink(dbKey or itemLink or itemID) then
+                local info = UIDropDownMenu_CreateInfo()
+                info.text = "View Online"
+                info.notCheckable = true
+                info.func = function()
+                    CloseDropDownMenus()
+                    MarketSync.ShowWebLink(dbKey or itemLink or itemID, itemName)
                 end
                 UIDropDownMenu_AddButton(info, level)
             end

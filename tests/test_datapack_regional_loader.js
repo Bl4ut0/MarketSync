@@ -200,7 +200,7 @@ test('Classic Progression supports Index connected-realm mapping and rejects cro
   `);
 });
 
-test('PLAYER_ENTERING_WORLD auto-loads the player market Data Pack after purging stale GuildData rows', () => {
+test('PLAYER_ENTERING_WORLD purges stale GuildData rows and does not load the Data Pack at login', () => {
   const sim = makeSim({ flavor: 'anniversary', interface: 20505 });
   sim.run(`
     A_Admin.realm = "Nightslayer"
@@ -245,7 +245,7 @@ test('PLAYER_ENTERING_WORLD auto-loads the player market Data Pack after purging
     end
 
     assert(db.GuildData["999"] == nil, "stale DataPack row purged from GuildData on login")
-    assert(loadedAddons["MarketSyncData_Anniversary_us_nightslayer_Alliance"] == true, "character Anniversary Alliance pack auto-loaded at login")
+    assert(loadedAddons["MarketSyncData_Anniversary_us_nightslayer_Alliance"] ~= true, "Data Pack must not load at login; it loads on a lookup with no scanned data")
     assert(loadedAddons["MarketSyncData_Anniversary_us_nightslayer_Horde"] == nil, "Horde pack never loaded on Alliance character")
     assert(db.GuildData["22450"] == nil, "DataPack rows never copied into GuildData")
     assert(MarketSync.GetDataPackPrice("22450") == 77000, "item price available directly from loaded regional pack")

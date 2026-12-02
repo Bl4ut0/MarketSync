@@ -449,6 +449,36 @@ test('broad Processing search reads only the built cache without item or price q
   `);
 });
 
+test('Processing prices a scanned item the Browse index has not resolved yet', () => {
+  const L = createLuaState('');
+  execLua(L, `
+    -- Blackmouth Oil has a scan price, but the client has not cached its name, so
+    -- the Browse index leaves it pending and the snapshot does not hold it.
+    MarketSync.GetProcessingIndexSources = function()
+      return { ["999"] = { itemID = 999, name = "Cached Green", price = 100, age = 0 } }, nil
+    end
+    local calls = 0
+    MarketSync.GetAuctionPrice = function(id)
+      calls = calls + 1
+      if id == 6370 then return 250 end
+      if id == 999 then return 1 end
+      return nil
+    end
+    MarketSync.GetAuctionAge = function() return 0 end
+    MarketSyncDB = MarketSyncDB or {}
+    MarketSyncDB.ItemInfoCache = nil
+    local snapshot = MarketSync.BuildProcessingCacheSnapshot()
+    assert(snapshot.prices[999] and not snapshot.prices[6370], "the oil is not in the built cache")
+
+    local entry = MarketSync.GetProcessingPriceEntry(snapshot, 6370)
+    assert(entry and entry.price == 250, "the scan price is used when the cache lacks the item")
+    assert(MarketSync.GetProcessingPriceEntry(snapshot, 6370).price == 250)
+    assert(calls == 1, "each miss is looked up once per snapshot, got " .. calls)
+    assert(MarketSync.GetProcessingPriceEntry(snapshot, 12345) == nil, "an item with no scan price stays unpriced")
+    assert(MarketSync.GetProcessingPriceEntry(snapshot, 999).price == 100, "a resolved item keeps its built-cache price")
+  `);
+});
+
 test('browse placeholders recover after tooltip loads without a bulk rebuild', () => {
   const L = createLuaState('');
   const prefix = uiBrowseLua.slice(0, uiBrowseLua.indexOf('-- PARSE ITEM ID from a dbKey'));

@@ -15,6 +15,27 @@ spec.loader.exec_module(module)
 
 
 class PackageTests(unittest.TestCase):
+    def test_source_tocs_have_no_byte_order_mark(self):
+        # A BOM hides the first line (## Interface) from line-anchored readers:
+        # the packager, the CurseForge version tagger and the release workflow.
+        for toc in ("MarketSync/MarketSync.toc", "MarketSyncLedger/MarketSyncLedger.toc"):
+            path = module.ROOT / toc
+            if path.exists():
+                self.assertFalse(path.read_bytes().startswith(b"\xef\xbb\xbf"), f"{toc} starts with a BOM")
+
+    def test_packager_rewrites_interface_even_with_bom(self):
+        source = module.ROOT / "MarketSync" / "MarketSync.toc"
+        original = source.read_bytes()
+        try:
+            source.write_bytes(b"\xef\xbb\xbf" + original.lstrip(b"\xef\xbb\xbf"))
+            with tempfile.TemporaryDirectory() as folder:
+                module.build(Path(folder) / "MarketSync.zip", 11509, "classic")
+                with zipfile.ZipFile(Path(folder) / "MarketSync.zip") as archive:
+                    toc = archive.read("MarketSync/MarketSync.toc").decode("utf-8")
+                self.assertTrue(toc.startswith("## Interface: 11509"), toc[:40])
+        finally:
+            source.write_bytes(original)
+
     def test_package_is_complete_and_standalone(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "MarketSync.zip"
@@ -25,7 +46,14 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(manifest["version"], expected_version)
             with zipfile.ZipFile(output) as archive:
                 names = archive.namelist()
-                self.assertTrue(all(n.startswith("MarketSync/") for n in names))
+                # The main package also carries the load-on-demand history archive.
+                self.assertTrue(all(n.startswith(("MarketSync/", "MarketSyncHistory/")) for n in names))
+                history_toc = archive.read("MarketSyncHistory/MarketSyncHistory.toc").decode()
+                self.assertIn("## LoadOnDemand: 1", history_toc)
+                self.assertIn("## Dependencies: MarketSync", history_toc)
+                self.assertIn("## SavedVariables: MarketSyncHistoryDB", history_toc)
+                self.assertIn("## Version: " + expected_version, history_toc)
+                self.assertIn("MarketSyncHistory/History.lua", names)
                 self.assertIn("MarketSync/MarketSync.toc", names)
                 self.assertIn("MarketSync/DATA_EXTRACTION_GUIDE.md", names)
                 self.assertIn("MarketSync/OBSERVATION_API.md", names)
@@ -109,7 +137,10 @@ class PackageTests(unittest.TestCase):
                     self.assertEqual(manifest["interface"], interface)
                     with zipfile.ZipFile(output) as archive:
                         names = set(archive.namelist())
-                        self.assertTrue(all(name.startswith("MarketSync/") for name in names))
+                        self.assertTrue(all(name.startswith(("MarketSync/", "MarketSyncHistory/")) for name in names))
+                        history_toc = archive.read("MarketSyncHistory/MarketSyncHistory.toc").decode()
+                        self.assertIn(f"## Interface: {interface}", history_toc)
+                        self.assertIn(f"## AllowLoadGameType: {game_type}", history_toc)
                         self.assertFalse(any(".Examples" in name or name.startswith("tests/") for name in names))
                         self.assertFalse(any(name.startswith("MarketSync/Ledger/") for name in names))
                         self.assertEqual(

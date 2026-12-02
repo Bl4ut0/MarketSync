@@ -175,8 +175,10 @@ sim.run(`
   assert(I.Get(1).metadata.note == 'preserve' and L.Get(1).quantity == 2)
   I.Get(1).metadata.note = 'updated'
   L.Get(1).quantity = 4
-  assert(MarketSyncDB.ItemLedger.transactions[1].metadata.note == 'preserve')
-  assert(MarketSyncDB.RealmData[MarketSync.GetFactionRealmKey()].CraftLedger.jobs[1].quantity == 2)
+  -- Once migrated, the old copies in MarketSync's own saved data are dropped:
+  -- they were never read again and loaded every login.
+  assert(MarketSyncDB.ItemLedger == nil, 'legacy item ledger copy is dropped after migration')
+  assert(MarketSyncDB.RealmData[MarketSync.GetFactionRealmKey()].CraftLedger == nil, 'legacy craft ledger copy is dropped')
   assert(MarketSyncLedgerDB.items == I.Store() and MarketSyncLedgerDB.crafts[MarketSync.GetFactionRealmKey()].jobs[1].quantity == 4)
   MarketSync.SetLedgerEnabled(false)
   assert(not MarketSync.CanOpenLedger() and #MarketSync.InventoryTracking.Holdings(555) > 0)

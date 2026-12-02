@@ -890,7 +890,8 @@ test('Native full scan announces nonzero faction data after AH close and retries
     local db = MarketSync.GetRealmDB()
     local localRecord = db.PersonalData["100"]
     local localPrice, localObserved = localRecord.m, localRecord.observedAt
-    assert(db.GuildData["100"] ~= localRecord and db.GuildData["100"].h ~= localRecord.h)
+    -- Scans are stored once, in PersonalData; nothing is copied into GuildData.
+    assert(db.GuildData == nil or db.GuildData["100"] == nil, "a scan is not copied into guild data")
     local incomingBucket = localRecord.latestBucket + 1
     local day, offset = math.floor(incomingBucket / 48), incomingBucket % 48
     local remoteHistory = offset .. ":" .. MarketSync.ToBase36(300) .. ":a"
@@ -935,7 +936,12 @@ test('Native full scan announces nonzero faction data after AH close and retries
     assert(s.Pending == key, "ongoing paging activity must extend the inactivity watchdog")
     completeResults = true
     scannerFrame.scripts.OnEvent(scannerFrame, "ITEM_SEARCH_RESULTS_UPDATED", key)
-    assert(s.Pending == nil and db.PersonalData["200"].m == 100 and db.GuildData["200"].m == 100)
+    assert(s.Pending == nil and db.PersonalData["200"].m == 100 and db.GuildData["200"] == nil,
+      "a complete search is stored once, in PersonalData")
+    -- Sync still sends it: the send row is built from both stores.
+    local row = MarketSync.GetSyncRow(db, "200")
+    assert(row and row.m == 100 and MarketSync.CountRecentItemsBucket(0) >= 2,
+      "your scan is advertised and sent without a guild copy")
   `;
   if (lauxlib.luaL_dostring(L, to_luastring(script)) !== 0) throw new Error(to_jsstring(lua.lua_tostring(L, -1)));
 });

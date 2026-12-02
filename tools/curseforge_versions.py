@@ -74,4 +74,4 @@ def resolve(catalog, toc):
 
 
 if __name__ == "__main__":
-    print(json.dumps(resolve(json.load(sys.stdin), Path("MarketSync/MarketSync.toc").read_text())))
+    print(json.dumps(resolve(json.load(sys.stdin), Path("MarketSync/MarketSync.toc").read_text(encoding="utf-8-sig"))))

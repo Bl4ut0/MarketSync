@@ -10,6 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ADDON = "MarketSync"
+HISTORY_ADDON = "MarketSyncHistory"
 DEFAULT_ZIP_TIME = (2026, 9, 17, 0, 0, 0)
 
 # Client build each game type is verified against (matches the TOC Interface lists).
@@ -63,6 +64,13 @@ def build(output, interface=None, game_type=None, flavor=None, *, ledger=False):
         for path in addon_dir.rglob("*"):
             if path.is_file() and ledger_dir not in path.parents:
                 files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
+        # The load-on-demand history archive ships inside the main package as its
+        # own top-level folder (WoW only loads add-ons from top-level folders).
+        history_dir = ROOT / HISTORY_ADDON
+        if history_dir.is_dir():
+            for path in history_dir.iterdir():
+                if path.is_file():
+                    files[f"{HISTORY_ADDON}/{path.name}"] = path.read_bytes()
 
     docs_dir = ROOT / "docs"
     doc_names = ["LICENSE"] if ledger else ["README.md", "DATA_EXTRACTION_GUIDE.md", "OBSERVATION_API.md", "PERFORMANCE_AND_SCALE.md", "LICENSE"]
@@ -74,7 +82,7 @@ def build(output, interface=None, game_type=None, flavor=None, *, ledger=False):
             files[f"{archive_addon}/{doc_name}"] = doc_path.read_bytes()
 
     toc_name = f"{archive_addon}/{archive_addon}.toc"
-    toc = files[toc_name].decode("utf-8")
+    toc = files[toc_name].decode("utf-8-sig")
     version_match = re.search(r"^## Version:\s*(\S+)\s*$", toc, flags=re.M)
     if not version_match:
         raise ValueError(f"{archive_addon}.toc is missing a Version field")
@@ -84,6 +92,17 @@ def build(output, interface=None, game_type=None, flavor=None, *, ledger=False):
     if game_type is not None:
         toc = re.sub(r"^## AllowLoadGameType:.*$", f"## AllowLoadGameType: {game_type}", toc, flags=re.M)
     files[toc_name] = toc.encode("utf-8")
+
+    # The history archive must load on the same clients as MarketSync itself.
+    history_toc_name = f"{HISTORY_ADDON}/{HISTORY_ADDON}.toc"
+    if not ledger and history_toc_name in files:
+        history_toc = files[history_toc_name].decode("utf-8-sig")
+        if interface is not None:
+            history_toc = re.sub(r"^## Interface:.*$", f"## Interface: {interface}", history_toc, flags=re.M)
+        if game_type is not None:
+            history_toc = re.sub(r"^## AllowLoadGameType:.*$", f"## AllowLoadGameType: {game_type}", history_toc, flags=re.M)
+        history_toc = re.sub(r"^## Version:.*$", f"## Version: {version}", history_toc, flags=re.M)
+        files[history_toc_name] = history_toc.encode("utf-8")
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:

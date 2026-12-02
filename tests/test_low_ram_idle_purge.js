@@ -120,4 +120,46 @@ test('Nothing is freed with Low RAM mode off', `
   assert(Loaded("neutral"), "Low RAM off keeps everything")
 `);
 
+test('Freeing memory in combat runs only an incremental step', `
+  local calls = {}
+  local saved = collectgarbage
+  collectgarbage = function(mode) calls[#calls + 1] = mode return 0 end
+  local inCombat = true
+  local savedLockdown = InCombatLockdown
+  InCombatLockdown = function() return inCombat end
+  assert(MarketSync.CollectFreedMemory() == false and calls[1] == "step", "combat: incremental step only")
+  inCombat = false
+  assert(MarketSync.CollectFreedMemory() == true and calls[2] == "collect", "out of combat: full collection")
+  collectgarbage, InCombatLockdown = saved, savedLockdown
+`);
+
+test('A source in active use is not freed while Processing keeps using it', `
+  MarketSyncDB.LowRamMode = true
+  MarketSyncDB.LowRamKeepMain = false
+  MarketSync.LoadNeutralCache()
+  Settle()
+  assert(Loaded("neutral"), "loaded")
+  -- Used every few minutes: each use resets the idle clock.
+  for _ = 1, 4 do
+    A_Admin.AdvanceTime(200)
+    MarketSync.TouchLowRamSource("neutral")
+  end
+  assert(Loaded("neutral"), "a source used within the idle window stays loaded")
+`);
+
+test('Keep Guild Index Loaded keeps Guild in memory on its own', `
+  MarketSyncDB.LowRamMode = true
+  MarketSyncDB.LowRamKeepMain = false
+  MarketSyncDB.LowRamKeepGuild = true
+  assert(not MarketSync.IsLowRamDeferred("guild"), "Guild builds without being requested")
+  assert(MarketSync.IsLowRamDeferred("neutral"), "other sources still wait")
+  MarketSync.LoadGuildCache()
+  Settle()
+  A_Admin.AdvanceTime(900)
+  assert(Loaded("guild"), "the kept Guild index is never freed")
+  MarketSyncDB.LowRamKeepGuild = false
+  A_Admin.AdvanceTime(400)
+  assert(not Loaded("guild"), "turning it off lets the idle purge free Guild again")
+`);
+
 console.log(`All ${passed} Low RAM idle purge tests passed.`);

@@ -2648,6 +2648,13 @@ function MarketSync.CreateProcessingPanel(parent)
                 return
             end
 
+            -- Mark the prices as used on every run, not just the first load, so
+            -- Low RAM does not free them while Processing is in active use.
+            if MarketSync.TouchLowRamSource then
+                MarketSync.TouchLowRamSource("personal")
+                MarketSync.TouchLowRamSource("guild")
+                MarketSync.TouchLowRamSource("latest")
+            end
             statusSummary:SetText("|cffffd700Processing cached prices...|r")
             local worker = coroutine.create(function()
                 local function YieldStep() coroutine.yield() end
@@ -2738,7 +2745,7 @@ function MarketSync.CreateProcessingPanel(parent)
                 local results = MarketSync.FindArbitrageByTarget
                     and MarketSync.FindArbitrageByTarget(targetID, 0, snapshot, yieldStep) or {}
                 return { results = results, rows = BuildArbitrageDisplay(results, yieldStep),
-                    targetEntry = snapshot.prices[tonumber(targetID)] }
+                    targetEntry = MarketSync.GetProcessingPriceEntry(snapshot, targetID) }
             end, function(data)
                 panel.lastMode = "target"
                 panel.lastArbitrageResults = data.results

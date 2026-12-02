@@ -30,8 +30,27 @@ function ledger.GetDB()
             ledger.db.minimap = ledger.db.minimap or Copy(old.LedgerMinimapIcon) or { minimapPos = 195 }
             ledger.db.migrated = true
         end
+        ledger.DropLegacyCopies()
     end
     return ledger.db
+end
+
+-- After migration the Ledger owns its records, so the old copies inside
+-- MarketSync's own saved data are never read again (they loaded every login
+-- for nothing; ItemLedger alone was several MB). The built-in inventory tracker
+-- seeds itself once from MarketSyncDB.ItemLedger, so that copy is dropped only
+-- after the tracker has its own data.
+function ledger.DropLegacyCopies()
+    local db, old = ledger.db, MarketSyncDB
+    if not (db and db.migrated and type(old) == "table") then return end
+    if old.ItemLedger ~= nil and type(db.items) == "table" and type(old.InventoryTracking) == "table" then
+        old.ItemLedger = nil
+    end
+    for realm, data in pairs(old.RealmData or {}) do
+        if type(data) == "table" and data.CraftLedger ~= nil and type(db.crafts) == "table" and db.crafts[realm] ~= nil then
+            data.CraftLedger = nil
+        end
+    end
 end
 
 function MarketSync.CanOpenLedger()

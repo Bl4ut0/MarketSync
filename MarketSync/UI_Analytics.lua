@@ -1065,7 +1065,19 @@ function MarketSync.CreateAnalyticsPanel(parent)
             -- Sit in the strip above the item banner so they don't cover Favorite / Search in AH.
             btn:SetPoint("BOTTOMRIGHT", rightInset, "TOPRIGHT", choice.x, 4)
         end
-        btn:SetScript("OnClick", function() SetHistorySource(choice.key) end)
+        btn:SetScript("OnClick", function()
+            -- The Data Pack is big: confirm before it goes into memory, and only
+            -- switch once it has actually loaded.
+            if choice.key == "datapack" and not (MarketSync.IsDataPackLoaded and MarketSync.IsDataPackLoaded()) then
+                MarketSync.ConfirmDataPackLoad(function()
+                    if MarketSync.LoadDataPackNow and MarketSync.LoadDataPackNow() then
+                        SetHistorySource("datapack")
+                    end
+                end)
+                return
+            end
+            SetHistorySource(choice.key)
+        end)
         sourceButtons[choice.key] = btn
     end
     SetHistorySource(panel.historySource)
@@ -1669,6 +1681,9 @@ function MarketSync.CreateAnalyticsPanel(parent)
     end
 
     function panel:OnShow()
+        -- Analytics is the only reader of older history; load it now (it stays
+        -- out of memory in normal play until something opens Analytics).
+        if MarketSync.LoadHistoryArchive then MarketSync.LoadHistoryArchive() end
         if self.FitLegacyChart then self.FitLegacyChart() end
         RefreshItemsList()
         if panel.currentItem then

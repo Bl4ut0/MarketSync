@@ -138,7 +138,7 @@ function ForeverProvider.GetSnapshot(keyOrLink)
         if key.itemSuffix and key.itemSuffix ~= 0 then
             dbKey = "p:" .. key.itemID .. ":" .. key.itemSuffix
         end
-        local entry = (realmDB.GuildData and realmDB.GuildData[dbKey]) or realmDB.PersonalData[dbKey]
+        local entry = MarketSync.PickNewestMarketEntry(realmDB, dbKey)
         if entry then
             local price = entry.m
             if (not price or price <= 0) and entry.h and type(entry.h) == "table" then

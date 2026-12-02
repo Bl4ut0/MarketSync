@@ -30,6 +30,12 @@ local function GetGuildRecord(keyOrLink)
     local id, suffix
     if MarketSync.ParseItemIDFromDBKey then id, suffix = MarketSync.ParseItemIDFromDBKey(keyOrLink) end
     local key = id and (suffix and suffix ~= 0 and string.format("p:%d:%d", id, suffix) or tostring(id))
+    -- Your scans are stored only in PersonalData; use the newer of the two.
+    if MarketSync.PickNewestMarketEntry then
+        local row = (key and MarketSync.PickNewestMarketEntry(db, key))
+            or MarketSync.PickNewestMarketEntry(db, ExtractDBKey(keyOrLink))
+        if row then return row end
+    end
     return db.GuildData and ((key and db.GuildData[key]) or db.GuildData[ExtractDBKey(keyOrLink)])
 end
 

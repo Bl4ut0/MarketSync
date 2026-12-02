@@ -240,3 +240,57 @@ run(`
   assert(not scanner.Active)
 `);
 console.log('PASS legacy full, targeted, neutral, and multi-item live search transport');
+
+// User report: Pattern: Bottomless Bag (89g 99s 98c) recorded as 29g 99s 99c,
+// Plans: Persuader (40g 55s) as 5g 79s 29c — the price divided by a quantity a
+// recipe (stack size 1) cannot have. Such rows are rejected, and full-scan rows
+// the game has not loaded yet are read after their item data arrives.
+run(`
+  local scanner = MarketSync.Scanner
+  scanner.Active = false
+  MarketSync.IsNeutralAHOpen = false
+  MarketSync.ObservationAPI = nil
+  local loaded = { [14510] = true }
+  function GetItemInfo(id)
+    if id == 100 then return "Test Ore", nil, 1, 1, 1, "", "", 20 end
+    if id == 14510 and loaded[id] then return "Pattern: Bottomless Bag", nil, 3, 60, 1, "", "", 1 end
+    if id == 12782 and loaded[id] then return "Plans: Persuader", nil, 4, 60, 1, "", "", 1 end
+  end
+  MarketSync.GetItemInfo = GetItemInfo
+  recorded = {}
+  assert(scanner.StartFullScan() == true)
+  results = {
+    {id = 14510, name = "Pattern: Bottomless Bag", count = 1, buyout = 899998, link = "item:14510"},
+    -- Mixed row: a recipe cannot be listed as 3, so this value is not real.
+    {id = 14510, name = "Pattern: Bottomless Bag", count = 3, buyout = 899998, link = "item:14510"},
+    -- Not loaded yet: no link. Read only after the item data arrives.
+    {id = 12782, name = nil, count = 1, buyout = 405500, link = nil},
+  }
+  resultTotal = #results
+  LegacyFrame.script(LegacyFrame, "AUCTION_ITEM_LIST_UPDATE")
+  RunTimers()
+  assert(#recorded == 0 and scanner.Status:find("Waiting for item data", 1, true),
+    "nothing is saved while an unloaded row is pending")
+  -- The game loads Persuader; its row now has a link and is read in the second pass.
+  loaded[12782] = true
+  results[3].link = "item:12782"
+  results[3].name = "Plans: Persuader"
+  for _ = 1, 4 do RunTimers() end
+  local bag, persuader
+  for _, r in ipairs(recorded) do
+    if r.key.itemID == 14510 then bag = r end
+    if r.key.itemID == 12782 then persuader = r end
+  end
+  assert(bag and bag.price == 899998,
+    "the impossible 3-stack must not lower the recipe's price; got " .. tostring(bag and bag.price))
+  assert(bag.qty == 1, "the rejected row's quantity is not counted")
+  assert(persuader and persuader.price == 405500, "deferred row recorded at its real price")
+  assert(scanner.Active == false and scanner.Status:find("1 unreadable auction skipped", 1, true),
+    "the status reports skipped rows: " .. tostring(scanner.Status))
+
+  -- A link that names another item is never trusted.
+  assert(scanner.LegacyRowIsConsistent(14510, "item:12782", 1) == false)
+  assert(scanner.LegacyRowIsConsistent(100, "item:100", 20) == true)
+  assert(scanner.LegacyRowIsConsistent(100, "item:100", 21) == false)
+`);
+console.log('PASS legacy scans reject impossible stacks and wait for unloaded rows');

@@ -69,7 +69,7 @@ test('/ms tooltip reports that the hook ran', `
   assert(MarketSync.TooltipStats.calls >= 2)
 `);
 
-test('Data Pack fills tooltips only when nothing was scanned, and never enters guild data', `
+test('Data Pack fills tooltips only when loaded and newer, and never enters guild data', `
   local db = MarketSync.GetRealmDB()
   db.GuildData = db.GuildData or {}
   -- An old loader left a copied pack row behind; a real synced row must stay.
@@ -82,12 +82,88 @@ test('Data Pack fills tooltips only when nothing was scanned, and never enters g
   MarketSyncData = { GetCurrentMarketPrices = function()
     return { ["4339"] = { m = 111, t = 1 }, ["7070"] = { m = 500, t = 1 } }, "test market"
   end }
+  -- An unloaded pack never fills tooltips; Analytics loads it first.
+  assert(MarketSync.GetItemPriceAndScanInfo("item:7070", { allowDataPack = true }) == nil, "an unloaded pack is not used")
+  MarketSync.GetDataPackPrice("4339")
   local packOnly = MarketSync.GetItemPriceAndScanInfo("item:7070", { allowDataPack = true })
   assert(packOnly and packOnly.price == 500 and packOnly.source == "Data Pack", "unscanned item uses the pack")
   assert(MarketSync.GetItemPriceAndScanInfo("item:7070") == nil, "without allowDataPack only scans and syncs count")
   local scanned = MarketSync.GetItemPriceAndScanInfo("item:4339", { allowDataPack = true })
   assert(scanned and scanned.price == 1900000 and scanned.source ~= "Data Pack", "scan data wins over the pack")
   assert(db.GuildData["7070"] == nil, "reading the pack never writes guild data")
+`);
+
+test('Importing a Data Pack tags rows, keeps real scans, and never reaches guild data', `
+  local db = MarketSync.GetRealmDB()
+  local day = MarketSync.GetCurrentScanDay()
+  local newT = 1796000000
+  db.PersonalData["8001"] = { m = 77, d = day, observedAt = 1795000000, h = {}, vh = {} }
+  MarketSync.ResetDataPackCache()
+  MarketSyncData = { GetCurrentMarketPrices = function()
+    return { ["8001"] = { m = 5, t = newT }, ["8002"] = { m = 300, t = newT } }, "test market"
+  end }
+  local count = MarketSync.ImportDataPackRows()
+  assert(count == 1, "only the row with no real scan is written, got " .. tostring(count))
+  local own = db.PersonalData["8001"]
+  assert(own.m == 77 and own.source == nil, "a real scan is never overwritten or tagged")
+  local row = db.PersonalData["8002"]
+  assert(row and row.m == 300 and row.source == "Data Pack", "pack row is tagged")
+  assert(row.observedAt == newT and row.d == math.floor(newT / 86400), "pack row keeps the pack time")
+  MarketSync.MergePersonalIntoGuild("8002")
+  assert(not (db.GuildData and db.GuildData["8002"]), "tagged rows never enter guild data")
+  assert(MarketSync.ImportDataPackRows() == 0, "importing again with the same pack writes nothing")
+`);
+
+test('Startup offers a pack only when it is newer than both full scans and sync', `
+  local db = MarketSync.GetRealmDB()
+  local meta = { ["X-PackLastSlot"] = "1796000000", ["X-PackDate"] = "2026-11-30" }
+  C_AddOns = C_AddOns or {}
+  C_AddOns.GetAddOnMetadata = function(addon, field) return meta[field] end
+  local shown = 0
+  StaticPopupDialogs = StaticPopupDialogs or {}
+  StaticPopup_Show = function(which) if which == "MARKETSYNC_DATAPACK_NEWER" then shown = shown + 1 end end
+  MarketSyncDB.DataPackPromptedTime = nil
+
+  db.FullScanTime, db.SwarmTSF = 1795000000, 1796500000
+  MarketSync.CheckDataPackOnStartup()
+  assert(shown == 0, "guild sync is newer than the pack, so no prompt")
+
+  db.SwarmTSF = 1795500000
+  MarketSync.CheckDataPackOnStartup()
+  assert(shown == 1, "pack is newer than both, so prompt once")
+  MarketSync.CheckDataPackOnStartup()
+  assert(shown == 1, "the same pack build is not offered twice")
+`);
+
+test('Crafting and Processing price from the newest of Personal and Guild', `
+  local db = MarketSync.GetRealmDB()
+  db.GuildData = db.GuildData or {}
+  local saved = MarketSync.Provider
+  MarketSync.Provider = nil
+  local api = Auctionator
+  Auctionator = nil
+
+  -- Personal scan is newer than the guild row: the scan wins.
+  db.PersonalData["8100"] = { m = 8, observedAt = 2000, d = 20000, h = {}, vh = {} }
+  db.GuildData["8100"] = { m = 5, observedAt = 1000, d = 20000, h = {}, vh = {} }
+  assert(MarketSync.GetAuctionPrice(8100) == 8, "newer personal scan beats older guild data")
+
+  -- Guild row is newer: guild wins.
+  db.GuildData["8100"].observedAt = 3000
+  assert(MarketSync.GetAuctionPrice(8100) == 5, "newer guild data beats an older scan")
+
+  -- A guild row with no price or history never hides a real scan.
+  db.GuildData["8101"] = { d = 20000 }
+  db.PersonalData["8101"] = { m = 42, observedAt = 10, d = 20000, h = {}, vh = {} }
+  assert(MarketSync.GetAuctionPrice(8101) == 42, "an empty guild row does not hide the scan")
+
+  -- Equal times keep the personal scan.
+  db.PersonalData["8102"] = { m = 7, observedAt = 500, h = {}, vh = {} }
+  db.GuildData["8102"] = { m = 9, observedAt = 500, h = {}, vh = {} }
+  assert(MarketSync.GetAuctionPrice(8102) == 7, "a tie keeps the personal scan")
+
+  MarketSync.Provider = saved
+  Auctionator = api
 `);
 
 console.log(`All ${passed} price tooltip hook tests passed.`);

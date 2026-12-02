@@ -327,6 +327,8 @@ local function RecordScanObservation(itemKey, unitPrice, available, isCommodity,
     end
     local entry = pData[dbKey]
     entry.m = unitPrice
+    -- A real scan replaces any row copied from a Data Pack.
+    entry.source = nil
     entry.d = currentDay
     entry.observedAt = now
     entry.available = available

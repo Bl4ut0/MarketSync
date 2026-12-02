@@ -341,7 +341,7 @@ function MarketSync.ProcessDeferredADV()
     if not MarketSync.CanSync or not MarketSync.CanSync() then return false end
     if MarketSync.IsSyncBusy and MarketSync.IsSyncBusy() then return false end
     if MarketSync.SyncVersionBlocked then return false end
-    if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+    if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
 
     local function tryAdvertisement(scope, adv)
         if not adv or not MarketSync.IsSameSyncMarketRealm(adv.realm, MarketSync.myRealm) then return false end
@@ -788,7 +788,7 @@ end
 
 local function HandleAdvertisementV2(scope, realm, revisionText, countText, addonVersion,
                                       scanTimeText, protocolText, status, senderName, senderIdentity)
-    if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+    if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
     if not MarketSync.IsSameSyncMarketRealm(realm, MarketSync.myRealm) then return true end
 
     local protocol = tonumber(protocolText) or 0
@@ -884,7 +884,7 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
         local protocol = tonumber(p6) or 0
         local addonVersion = p7
         if prefix ~= PREFIX or channel ~= "GUILD" then return true end
-        if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+        if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
         if not MarketSync.IsSameSyncMarketRealm(realm, MarketSync.myRealm) then return true end
         if not MarketSync.IsPeerDataCompatible(addonVersion, protocol) then
             MarketSync.NotePeerSyncVersion(addonVersion, protocol, senderName)
@@ -921,7 +921,7 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
         local addonVersion = p8
         if scope ~= "M" and scope ~= "N" then return true end
         if not baseRevision or not revision or not scanTime or baseRevision > revision then return true end
-        if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+        if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
         if not MarketSync.IsSameSyncMarketRealm(realm, MarketSync.myRealm) then return true end
         if not MarketSync.IsPeerDataCompatible(addonVersion, protocol) then
             MarketSync.NotePeerSyncVersion(addonVersion, protocol, senderName)
@@ -1224,9 +1224,9 @@ frame:SetScript("OnEvent", function(self, event, ...)
             local isDisabled = (rawP5 == "DISABLED")
             local advScanTime = isDisabled and 0 or (tonumber(rawP5) or 0)
             
-            if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+            if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
             if not MarketSync.IsSameSyncMarketRealm(advRealm, MarketSync.myRealm) then
-                Debug("Ignoring ADV from " .. senderName .. " (realm " .. tostring(advRealm) .. " != " .. MarketSync.myRealm .. ")")
+                Debug("Ignoring ADV from " .. senderName .. " (realm " .. tostring(advRealm) .. " != " .. tostring(MarketSync.myRealm) .. ")")
                 return
             end
             
@@ -1309,7 +1309,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
             local isDisabled = (rawP5 == "DISABLED")
             local advScanTime = isDisabled and 0 or (tonumber(rawP5) or 0)
 
-            if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+            if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
             if not MarketSync.IsSameSyncMarketRealm(advRealm, MarketSync.myRealm) then return end
 
             local localVersion = MarketSync.GetAddOnMetadata("MarketSync", "Version") or "0.0.0"
@@ -1370,7 +1370,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
         elseif msgType == "PULL" then
             local pullRealm = p1
             local sinceBucket = tonumber(p2) or 0
-            if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+            if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
             if not MarketSync.IsSameSyncMarketRealm(pullRealm, MarketSync.myRealm) then return end
             if not MarketSyncDB or not MarketSyncDB.PassiveSync then return end
             
@@ -1388,7 +1388,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
         elseif msgType == "NPULL" then
             local pullRealm = p1
             local sinceDay = tonumber(p2) or 0
-            if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+            if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
             if not MarketSync.IsSameSyncMarketRealm(pullRealm, MarketSync.myRealm) then return end
             if not MarketSyncDB or not MarketSyncDB.PassiveSync then return end
 
@@ -1406,7 +1406,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
         elseif msgType == "ACCEPT" then
             local acceptRealm = p1
             local sinceDay = tonumber(p2) or 0
-            if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+            if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
             if not MarketSync.IsSameSyncMarketRealm(acceptRealm, MarketSync.myRealm) then return end
             
             if MarketSync.RegisterPullAccept then
@@ -1417,7 +1417,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
         elseif msgType == "NACCEPT" then
             local acceptRealm = p1
             local sinceDay = tonumber(p2) or 0
-            if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+            if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
             if not MarketSync.IsSameSyncMarketRealm(acceptRealm, MarketSync.myRealm) then return end
             if MarketSync.RegisterNeutralPullAccept then
                 local registered = MarketSync.RegisterNeutralPullAccept(sinceDay, senderName)
@@ -1803,15 +1803,18 @@ frame:SetScript("OnEvent", function(self, event, ...)
         return
     end
 
-    -- Strip sender name for comparison (sender may include realm suffix)
-    local querySender = sender and sender:match("^([^%-]+)") or sender
-    local querySenderKey = NormalizePriceCheckSender(sender)
-    local localIdentity = GetLocalPriceCheckIdentity()
-
     -- 1. Anti-Flood: Monitor for existing replies from other clients
     -- If we see a price reply message from someone else, cancel our pending reply for that item.
     -- Match both raw escape-coded links and rendered item links to be safe across WoW versions.
     local replyLink = msg:match("(|c%x+|Hitem:.-|h%[.-%]|h|r):") or msg:match("(%[.-%]):.*%d+[gsc]")
+    -- Most public chat is neither a reply nor a "?" query. Return before building
+    -- any sender strings, since busy Trade chat calls this many times a minute.
+    if not replyLink and msg:byte(1) ~= 63 then return end
+
+    -- Strip sender name for comparison (sender may include realm suffix)
+    local querySender = sender and sender:match("^([^%-]+)") or sender
+    local querySenderKey = NormalizePriceCheckSender(sender)
+    local localIdentity = GetLocalPriceCheckIdentity()
     if replyLink and querySender ~= UnitName("player") then
         local itemID = tonumber(replyLink:match("item:(%d+)")) or tonumber(replyLink:match("%[(.-)%]") and select(1, MarketSync.GetItemInfoInstant(replyLink:match("%[(.-)%]"))) or 0)
         if itemID and itemID > 0 then

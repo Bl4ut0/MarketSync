@@ -1117,8 +1117,20 @@ local scanInProgress = false
 local announcedScans = {}
 
 -- source: "craft" (Craft window), "trade" (trade-skill window) or nil (either).
+-- Opening a profession expands its collapsed headers, and expanding them fires CRAFT_UPDATE or
+-- TRADE_SKILL_UPDATE again, which would start another scan. Those events arrive after the scan has
+-- returned, so the in-progress flag alone does not stop the loop. A short per-source debounce does.
+local SCAN_DEBOUNCE_SECONDS = 2
+local lastScanAt = {}
+
 function MarketSync.RefreshKnownCraftingRecipes(source)
     if scanInProgress then return false end
+    local now = type(GetTime) == "function" and GetTime() or nil
+    local sourceKey = source or "unknown"
+    if now and lastScanAt[sourceKey] and now - lastScanAt[sourceKey] < SCAN_DEBOUNCE_SECONDS then
+        return false
+    end
+    if now then lastScanAt[sourceKey] = now end
     scanInProgress = true
     local ok, professionName, recipes, rank, maxRank = pcall(ScanCurrentTradeSkillRecipes, source)
     scanInProgress = false
@@ -1641,15 +1653,48 @@ function MarketSync.BuildProcessingCacheSnapshot(yieldStep)
     return { prices = prices, indexedRows = processed }
 end
 
-local function GetCachedPriceInfo(snapshot, itemID)
+-- The snapshot only holds items the Browse index has resolved, and an item
+-- whose name the client has not cached yet is still "pending" there even
+-- though it has a scanned price. When a search asks for the price of one
+-- specific item (a recipe output, material or target), fall back to the scan
+-- data itself (the same lookup the crafting window uses) so a priced item is
+-- never reported as having no price. Broad searches still only walk the
+-- snapshot, and each miss is looked up once per snapshot. No item requests are
+-- made; the name comes from the saved item cache when it is there.
+local function RawPriceEntry(snapshot, itemID)
+    local id = tonumber(itemID)
+    if not id then return nil end
+    local memo = snapshot and snapshot.rawPrices
+    if snapshot and not memo then
+        memo = {}
+        snapshot.rawPrices = memo
+    end
+    if memo and memo[id] ~= nil then return memo[id] or nil end
+    local price, age = GetPriceInfoByItemID(id)
+    local entry
+    if price and price > 0 then
+        local cached = MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[id]
+        entry = { itemID = id, price = price, age = age,
+            name = cached and cached.n or ("Item " .. id), fromScanData = true }
+    end
+    if memo then memo[id] = entry or false end
+    return entry
+end
+
+function MarketSync.GetProcessingPriceEntry(snapshot, itemID)
     local entry = snapshot and snapshot.prices and snapshot.prices[tonumber(itemID)]
+    return entry or RawPriceEntry(snapshot, itemID)
+end
+
+local function GetCachedPriceInfo(snapshot, itemID)
+    local entry = MarketSync.GetProcessingPriceEntry(snapshot, itemID)
     if not entry then return nil, nil, false end
     local age = tonumber(entry.age)
     return tonumber(entry.price), age, age and age > STALE_PRICE_DAYS or false
 end
 
 local function GetCachedName(snapshot, itemID)
-    local entry = snapshot and snapshot.prices and snapshot.prices[tonumber(itemID)]
+    local entry = MarketSync.GetProcessingPriceEntry(snapshot, itemID)
     return (entry and entry.name) or ("Item " .. tostring(itemID))
 end
 
@@ -3978,6 +4023,8 @@ function MarketSync.GetItemHistory(dbKey, opts)
         pData = MarketSync.GetDataPackRecord(dbKey)
     else
         pData = MarketSyncDB and MarketSync.GetRealmDB and MarketSync.GetRealmDB().PersonalData and MarketSync.GetRealmDB().PersonalData[dbKey]
+        -- Older days live in the MarketSyncHistory addon once Analytics loaded it.
+        if MarketSync.WithArchivedHistory then pData = MarketSync.WithArchivedHistory(pData, "PersonalData", dbKey) end
         priceData = Auctionator and Auctionator.Database and Auctionator.Database.db and Auctionator.Database.db[dbKey]
     end
     if (not priceData or not priceData.h) and (not pData or not pData.h) then return {} end
@@ -4108,6 +4155,7 @@ function MarketSync.GetGranularHistory(dbKey)
     dbKey = ResolveHistoryDBKey(dbKey)
     local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
     local pData = realmDB and realmDB.PersonalData and realmDB.PersonalData[dbKey]
+    if MarketSync.WithArchivedHistory then pData = MarketSync.WithArchivedHistory(pData, "PersonalData", dbKey) end
     if not pData or not pData.h then return {} end
 
     local FromBase36 = MarketSync.FromBase36

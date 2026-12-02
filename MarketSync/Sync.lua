@@ -188,10 +188,20 @@ local function CompareVersions(v1, v2)
     return 0
 end
 
+-- The character's realm, used only for name/realm identity handling. It must
+-- not fall back to the Forever ruleset: a ruleset is a market, not a realm
+-- suffix, and adding it here would change this client's own sync identity.
+local RULESET_MARKETS = { pvp = true, normal = true, roleplay = true, roleplaypvp = true, hardcore = true }
 local function GetLocalRealmName()
-    return MarketSync.myRealm
+    local realm = MarketSync.myRealm
+    -- myRealm holds the ruleset when Forever exposes no realm name; skip that.
+    if RULESET_MARKETS[realm] then realm = nil end
+    realm = realm
         or (type(GetNormalizedRealmName) == "function" and GetNormalizedRealmName())
         or (type(GetRealmName) == "function" and GetRealmName())
+    if MarketSync.IsSafeString and not MarketSync.IsSafeString(realm) then realm = nil end
+    if realm == "" then realm = nil end
+    return realm
 end
 
 local function IsKnownLocalRealm(candidate)
@@ -1034,9 +1044,31 @@ local lastTx, lastRx, lastTxBytes, lastTxAPI = 0, 0, 0, 0
 local lastAddonBytes, lastTransportBytes, lastOwnStats = {}, {}, {}
 local lastTrafficSample = GetTime()
 
+-- This ticker runs every second for the whole session, so it reuses its tables
+-- instead of building new ones. Fresh tables per addon prefix per second were
+-- the main source of the steady memory climb between garbage collections.
+local addonRates = {}          -- sorted view handed to the network UI
+local addonRateByPrefix = {}   -- prefix -> reused row in addonRates
+local otherTransports = {}     -- kind -> { rate, apiRate } for other addons
+local syncSendRates = {}
+local OWN_STAT_KEYS = { "attempts", "accepted", "refused", "errors", "attemptedBytes", "acceptedBytes", "refusedBytes" }
+local ownPrefixes = {}
+local function IsOwnPrefix(prefix)
+    local cached = ownPrefixes[prefix]
+    if cached ~= nil then return cached end
+    local own = prefix == PREFIX
+    for _, dataPrefix in ipairs(DATA_PREFIXES or {}) do if prefix == dataPrefix then own = true end end
+    ownPrefixes[prefix] = own
+    return own
+end
+local function ByRateDescending(a, b) return a.rate > b.rate end
+local NO_TRANSPORTS = {}
+
 -- Store global rates for sync ticker throttling
 MarketSync.GlobalTxAPIRate = 0
 MarketSync.GlobalTxBytesRate = 0
+MarketSync.OtherTransportRates = otherTransports
+MarketSync.SyncSendRates = syncSendRates
 
 C_Timer.NewTicker(1.0, function()
     local now = GetTime()
@@ -1057,52 +1089,57 @@ C_Timer.NewTicker(1.0, function()
     MarketSync.GlobalTxAPIRate = txAPIRate
     MarketSync.GlobalTxBytesRate = txBytesRate
 
-    -- Calculate bytes/sec and msgs/sec for each individual addon prefix
-    local addonRates = {}
+    -- Per addon prefix rates. The send hook writes AddonTxBytes and AddonTxAPI
+    -- together, so AddonTxBytes holds every prefix.
     local syncBytesRate = 0
     local syncAPIRate = 0
     local safeAddonBytes = MarketSync.AddonTxBytes or {}
     local safeAddonAPI = MarketSync.AddonTxAPI or {}
-    local otherTransports = {}
-    
-    -- Consolidate known prefixes
-    local knownPrefixes = {}
-    for prefix in pairs(safeAddonBytes) do knownPrefixes[prefix] = true end
-    for prefix in pairs(safeAddonAPI) do knownPrefixes[prefix] = true end
+    local addonTransports = MarketSync.AddonTxTransports or {}
+    for _, total in pairs(otherTransports) do total.rate = 0; total.apiRate = 0 end
+    for i = #addonRates, 1, -1 do addonRates[i] = nil end
 
-    for prefix in pairs(knownPrefixes) do
-        local currentBytes = safeAddonBytes[prefix] or 0
+    for prefix, currentBytes in pairs(safeAddonBytes) do
         local currentAPI = safeAddonAPI[prefix] or 0
-        
-        local prevBytes = lastAddonBytes[prefix] or { bytes = 0, api = 0 }
-        
-        local rateBytes = math.max(0, currentBytes - (prevBytes.bytes or 0)) / elapsed
-        local rateAPI = math.max(0, currentAPI - (prevBytes.api or 0)) / elapsed
-        local ownPrefix = prefix == PREFIX
-        for _, dataPrefix in ipairs(DATA_PREFIXES or {}) do if prefix == dataPrefix then ownPrefix = true end end
-        local transports = {}
-        lastTransportBytes[prefix] = lastTransportBytes[prefix] or {}
-        for kind, counts in pairs(MarketSync.AddonTxTransports[prefix] or {}) do
-            local old = lastTransportBytes[prefix][kind] or { bytes = 0, api = 0 }
-            local row = { rate = math.max(0, counts.bytes - old.bytes) / elapsed,
-                apiRate = math.max(0, counts.api - old.api) / elapsed }
-            transports[kind] = row
-            lastTransportBytes[prefix][kind] = { bytes = counts.bytes, api = counts.api }
-            if not ownPrefix then
-                local total = otherTransports[kind] or { rate = 0, apiRate = 0 }
-                otherTransports[kind] = total
-                total.rate = total.rate + row.rate; total.apiRate = total.apiRate + row.apiRate
+        local prev = lastAddonBytes[prefix]
+        if not prev then prev = { bytes = 0, api = 0 }; lastAddonBytes[prefix] = prev end
+
+        local rateBytes = math.max(0, currentBytes - prev.bytes) / elapsed
+        local rateAPI = math.max(0, currentAPI - prev.api) / elapsed
+        local ownPrefix = IsOwnPrefix(prefix)
+        local entry = addonRateByPrefix[prefix]
+        if not entry then
+            entry = { prefix = prefix, rate = 0, apiRate = 0, transports = {}, own = ownPrefix }
+            addonRateByPrefix[prefix] = entry
+        end
+        local lastKinds = lastTransportBytes[prefix]
+        if not lastKinds then lastKinds = {}; lastTransportBytes[prefix] = lastKinds end
+        for kind, counts in pairs(addonTransports[prefix] or NO_TRANSPORTS) do
+            if counts.bytes then
+                local old = lastKinds[kind]
+                if not old then old = { bytes = 0, api = 0 }; lastKinds[kind] = old end
+                local row = entry.transports[kind]
+                if not row then row = { rate = 0, apiRate = 0 }; entry.transports[kind] = row end
+                row.rate = math.max(0, counts.bytes - old.bytes) / elapsed
+                row.apiRate = math.max(0, counts.api - old.api) / elapsed
+                old.bytes, old.api = counts.bytes, counts.api
+                if not ownPrefix then
+                    local total = otherTransports[kind]
+                    if not total then total = { rate = 0, apiRate = 0 }; otherTransports[kind] = total end
+                    total.rate = total.rate + row.rate; total.apiRate = total.apiRate + row.apiRate
+                end
             end
         end
-        
-        if rateBytes > 0 or prevBytes.bytes > 0 or rateAPI > 0 or prevBytes.api > 0 then
-            table.insert(addonRates, { prefix = prefix, rate = rateBytes, apiRate = rateAPI, transports = transports, own = ownPrefix })
+
+        if rateBytes > 0 or prev.bytes > 0 or rateAPI > 0 or prev.api > 0 then
+            entry.rate, entry.apiRate = rateBytes, rateAPI
+            addonRates[#addonRates + 1] = entry
         end
         if ownPrefix then
-            syncBytesRate = syncBytesRate + math.max(0, rateBytes)
-            syncAPIRate = syncAPIRate + math.max(0, rateAPI)
+            syncBytesRate = syncBytesRate + rateBytes
+            syncAPIRate = syncAPIRate + rateAPI
         end
-        lastAddonBytes[prefix] = { bytes = currentBytes, api = currentAPI }
+        prev.bytes, prev.api = currentBytes, currentAPI
     end
 
     -- The global hook includes MarketSync's own preceding second. Expose the
@@ -1113,17 +1150,16 @@ C_Timer.NewTicker(1.0, function()
     MarketSync.OtherTxBytesRate = math.max(0, txBytesRate - syncBytesRate)
     MarketSync.OtherTxAPIRate = math.max(0, txAPIRate - syncAPIRate)
     MarketSync.OtherTransportRates = otherTransports
-    MarketSync.SyncSendRates = {}
-    for _, key in ipairs({ "attempts", "accepted", "refused", "errors", "attemptedBytes", "acceptedBytes", "refusedBytes" }) do
-        local value = (MarketSync.SyncSendStats or {})[key] or 0
-        MarketSync.SyncSendRates[key] = math.max(0, value - (lastOwnStats[key] or 0)) / elapsed
+    MarketSync.SyncSendRates = syncSendRates
+    local sendStats = MarketSync.SyncSendStats
+    for _, key in ipairs(OWN_STAT_KEYS) do
+        local value = sendStats and sendStats[key] or 0
+        syncSendRates[key] = math.max(0, value - (lastOwnStats[key] or 0)) / elapsed
         lastOwnStats[key] = value
     end
-    
+
     -- Sort the addon breakdown highest to lowest (by bytes)
-    table.sort(addonRates, function(a, b)
-        return a.rate > b.rate
-    end)
+    table.sort(addonRates, ByRateDescending)
 
     if MarketSync.UpdateNetworkUI then
         MarketSync.UpdateNetworkUI(txRate, rxRate, txAPIRate, txBytesRate, addonRates)
@@ -1173,13 +1209,116 @@ local function MergeTimeseriesPoint(histStr, bucketOffset, price, quantity, reje
 end
 
 -- Auctionator's legacy full-scan event supplies the original auction links.
+-- Your scans are no longer copied into GuildData; each scan is stored once,
+-- in PersonalData. Sync builds the row it sends from both stores at send time
+-- (GetSyncRow), and the Guild page shows your scan when it is newer. This
+-- entry point is kept for callers; it only marks the advertised counts stale.
 function MarketSync.MergePersonalIntoGuild(key)
-    local db = MarketSync.GetRealmDB()
-    local source = db.PersonalData and db.PersonalData[key]
-    if not source then return end
-    db.GuildData = db.GuildData or {}
-    local target = db.GuildData[key] or { h = {}, vh = {} }
-    db.GuildData[key] = target
+    if MarketSync.InvalidateSyncCounts then MarketSync.InvalidateSyncCounts() end
+end
+
+local function CopyHistory(history)
+    local out = {}
+    for day, text in pairs(history or {}) do out[day] = text end
+    return out
+end
+
+local MergeRowInto
+
+-- The row sync sends for one item: the guild row with your scan's points
+-- merged in, without writing anything back. A Data Pack row is never sent.
+function MarketSync.GetSyncRow(realmDB, key)
+    local personal = realmDB and realmDB.PersonalData and realmDB.PersonalData[key]
+    local guild = realmDB and realmDB.GuildData and realmDB.GuildData[key]
+    if type(personal) ~= "table" or personal.source == "Data Pack" then personal = nil end
+    if type(guild) ~= "table" then guild = nil end
+    if not personal then return guild end
+    if not guild then return personal end
+    local view = {}
+    for field, value in pairs(guild) do view[field] = value end
+    view.h, view.vh = CopyHistory(guild.h), CopyHistory(guild.vh)
+    MergeRowInto(view, personal)
+    return view
+end
+
+-- One-time cleanup for data saved before scans stopped being copied into
+-- GuildData. History points that are exact copies of your own scan are removed
+-- from the guild row (PersonalData keeps them); points received from guild
+-- members stay. A guild row that held only your copied scan is deleted.
+-- Works in steps of maxRows so login never stalls; returns true when finished.
+local GUILD_COPY_CLEANUP_VERSION = 1
+
+local function StripCopiedPoints(guildText, personalText)
+    if type(guildText) ~= "string" or type(personalText) ~= "string" then return guildText end
+    if guildText == personalText then return nil end
+    if MarketSync.IsCompactRecord and (MarketSync.IsCompactRecord(guildText) or MarketSync.IsCompactRecord(personalText)) then
+        return guildText
+    end
+    local own = {}
+    for point in personalText:gmatch("[^,]+") do own[point] = true end
+    local kept = {}
+    for point in guildText:gmatch("[^,]+") do
+        if not own[point] then kept[#kept + 1] = point end
+    end
+    if #kept == 0 then return nil end
+    return table.concat(kept, ",")
+end
+
+local guildCopyCleanup = nil -- { realmDB, keys, index }; in memory only, restarts safely
+
+function MarketSync.RemovePersonalCopiesFromGuild(realmDB, maxRows)
+    realmDB = realmDB or MarketSync.GetRealmDB()
+    if not realmDB or tonumber(realmDB.GuildCopyCleanup) == GUILD_COPY_CLEANUP_VERSION then return true end
+    local guild, personal = realmDB.GuildData or {}, realmDB.PersonalData or {}
+    -- Work from a fixed key list: sync may add guild rows between steps, and
+    -- next() over a table that grew between calls is not reliable.
+    if not guildCopyCleanup or guildCopyCleanup.realmDB ~= realmDB then
+        local keys = {}
+        for key in pairs(guild) do keys[#keys + 1] = key end
+        guildCopyCleanup = { realmDB = realmDB, keys = keys, index = 0 }
+    end
+    local state = guildCopyCleanup
+    local budget = tonumber(maxRows) or math.huge
+    local processed, removed = 0, 0
+    while processed < budget and state.index < #state.keys do
+        state.index = state.index + 1
+        local key = state.keys[state.index]
+        local row = guild[key]
+        local own = personal[key]
+        if type(row) == "table" and type(own) == "table" and own.source ~= "Data Pack" then
+            for _, field in ipairs({ "h", "vh" }) do
+                if type(row[field]) == "table" and type(own[field]) == "table" then
+                    for day, text in pairs(row[field]) do
+                        local stripped = StripCopiedPoints(text, own[field][day])
+                        if stripped ~= text then row[field][day] = stripped end
+                    end
+                    if not next(row[field]) then row[field] = nil end
+                end
+            end
+            if row.source == "Personal" and not row.h and not row.vh then
+                guild[key] = nil
+                removed = removed + 1
+            end
+        end
+        processed = processed + 1
+    end
+    state.removed = (state.removed or 0) + removed
+    if state.index >= #state.keys then
+        guildCopyCleanup = nil
+        realmDB.GuildCopyCleanup = GUILD_COPY_CLEANUP_VERSION
+        if MarketSync.InvalidateSyncCounts then MarketSync.InvalidateSyncCounts() end
+        if MarketSync.InvalidateIndexCache then MarketSync.InvalidateIndexCache() end
+        if MarketSync.LogCacheEvent and (state.removed or 0) > 0 then
+            MarketSync.LogCacheEvent(string.format(
+                "|cffffff00[Guild Data]|r Removed copies of your own scans (%d rows now stored only in Personal).",
+                state.removed))
+        end
+        return true, state.removed
+    end
+    return false
+end
+
+MergeRowInto = function(target, source)
     local sourceBucket, targetBucket = tonumber(source.latestBucket) or 0, tonumber(target.latestBucket) or 0
     local sourceNewer = sourceBucket > targetBucket or (sourceBucket == targetBucket
         and (tonumber(source.observedAt) or 0) >= (tonumber(target.observedAt) or 0))
@@ -1467,14 +1606,16 @@ function MarketSync.GetMyLatestBucket()
     if MarketSyncDB and MarketSync.GetRealmDB().LatestBucket then
         return MarketSync.GetRealmDB().LatestBucket
     end
-    
-    local pData = MarketSync.GetRealmDB().GuildData
-    if not pData then return 0 end
-    
+
+    -- Your scans live only in PersonalData, so both stores count.
+    local realmDB = MarketSync.GetRealmDB()
     local best = 0
-    for dbKey, data in pairs(pData) do
-        if data.latestBucket and data.latestBucket > best then
-            best = data.latestBucket
+    for _, store in ipairs({ realmDB.GuildData or {}, realmDB.PersonalData or {} }) do
+        for dbKey, data in pairs(store) do
+            if type(data) == "table" and data.source ~= "Data Pack"
+                and data.latestBucket and data.latestBucket > best then
+                best = data.latestBucket
+            end
         end
     end
     
@@ -1484,16 +1625,57 @@ function MarketSync.GetMyLatestBucket()
     return best
 end
 
+-- Guild row counts for advertisements. Every incoming ADV asks for these, and
+-- counting walks all GuildData (tens of thousands of rows), so results are
+-- kept until guild data changes (InvalidateSyncCounts) or COUNT_CACHE_SECONDS
+-- pass, whichever comes first.
+local COUNT_CACHE_SECONDS = 60
+local countCache = { store = nil, at = 0, total = nil, recent = {} }
+
+-- Cheap enough to call for every row written: the next count rebuilds.
+function MarketSync.InvalidateSyncCounts()
+    countCache.store = nil
+end
+
+local function CountCacheFor(store)
+    local now = type(GetTime) == "function" and GetTime() or time()
+    if countCache.store ~= store or now - countCache.at >= COUNT_CACHE_SECONDS then
+        countCache.store, countCache.at, countCache.total, countCache.recent = store, now, nil, {}
+    end
+    return countCache
+end
+
+-- Items the advertisement covers: every key in GuildData or your own scans
+-- (PersonalData), counted once. Data Pack rows are never advertised.
+local function ForEachSyncKey(fn)
+    local realmDB = MarketSync.GetRealmDB()
+    local guild, personal = realmDB.GuildData or {}, realmDB.PersonalData or {}
+    for key, row in pairs(guild) do fn(key, row, personal[key]) end
+    for key, row in pairs(personal) do
+        if guild[key] == nil and type(row) == "table" and row.source ~= "Data Pack" then fn(key, nil, row) end
+    end
+end
+
+local function NewestBucket(guildRow, personalRow)
+    local g = type(guildRow) == "table" and tonumber(guildRow.latestBucket) or 0
+    local p = type(personalRow) == "table" and personalRow.source ~= "Data Pack" and tonumber(personalRow.latestBucket) or 0
+    return math.max(g, p)
+end
+
 function MarketSync.CountRecentItemsBucket(sinceBucket)
-    local pData = MarketSync.GetRealmDB().GuildData
-    if not pData then return 0 end
-    
+    local realmDB = MarketSync.GetRealmDB()
+    if not realmDB.GuildData and not realmDB.PersonalData then return 0 end
+    local cache = CountCacheFor(realmDB)
+    local key = tonumber(sinceBucket) or 0
+    if cache.recent[key] then return cache.recent[key] end
+
     local count = 0
-    for dbKey, data in pairs(pData) do
-        if data.latestBucket and data.latestBucket >= sinceBucket then
+    ForEachSyncKey(function(_, guildRow, personalRow)
+        if NewestBucket(guildRow, personalRow) >= key and NewestBucket(guildRow, personalRow) > 0 then
             count = count + 1
         end
-    end
+    end)
+    cache.recent[key] = count
     return count
 end
 
@@ -1508,8 +1690,13 @@ function MarketSync.GetTotalPersonalItemCount()
 end
 
 function MarketSync.GetTotalGuildItemCount()
+    local realmDB = MarketSync.GetRealmDB()
+    if not realmDB.GuildData and not realmDB.PersonalData then return 0 end
+    local cache = CountCacheFor(realmDB)
+    if cache.total then return cache.total end
     local count = 0
-    for _ in pairs(MarketSync.GetRealmDB().GuildData or {}) do count = count + 1 end
+    ForEachSyncKey(function() count = count + 1 end)
+    cache.total = count
     return count
 end
 
@@ -1599,8 +1786,14 @@ function MarketSync.SendAdvertisement()
     if MarketSync.IsAuctionHouseOpen then pendingAdvertisements.M = true; return end
     local remaining = MIN_ADV_INTERVAL_SECONDS - (now - (lastAdvertisementAt or 0))
     if remaining > 0 then RetryAdvertisement("M", remaining + 0.1); return end
-    if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+    if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
 
+    -- Stay quiet until the sync market is known; never advertise "Unknown@...".
+    if not MarketSync.HasSyncMarket() then
+        Debug("ADV suppressed: sync market is not known yet")
+        RetryAdvertisement("M", 10)
+        return
+    end
     myLatestScanDay = MarketSync.GetMyLatestBucket()
     myRecentItemCount = MarketSync.CountRecentItemsBucket(myLatestScanDay)
     local status = MarketSync.SyncVersionBlocked and "OUTDATED"
@@ -1634,8 +1827,13 @@ function MarketSync.SendNeutralAdvertisement()
     if MarketSync.IsAuctionHouseOpen then pendingAdvertisements.N = true; return end
     local remaining = MIN_ADV_INTERVAL_SECONDS - (now - (lastNeutralAdvertisementAt or 0))
     if remaining > 0 then RetryAdvertisement("N", remaining + 0.1); return end
-    if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+    if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
 
+    if not MarketSync.HasSyncMarket() then
+        Debug("NADV suppressed: sync market is not known yet")
+        RetryAdvertisement("N", 10)
+        return
+    end
     myLatestNeutralScanDay = MarketSync.GetMyLatestNeutralScanDay()
     myRecentNeutralItemCount = MarketSync.CountNeutralRecentItems(myLatestNeutralScanDay)
     local status = MarketSync.SyncVersionBlocked and "OUTDATED"
@@ -1669,7 +1867,7 @@ local function SendDirectedPullNow(scope, sinceRevision, sourceIdentity, adverti
         ResetGuildLane("pull no longer allowed")
         return false
     end
-    if not MarketSync.myRealm then MarketSync.myRealm = GetNormalizedRealmName() or GetRealmName() end
+    if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
 
     local requesterIdentity = MarketSync.GetLocalSyncIdentity()
     if not MarketSync.ObserveGuildPull(scope, sourceIdentity, advertisedRevision,
@@ -1768,8 +1966,17 @@ local function FreezeTransferSource(scope, realmDB, baseRevision, revision)
         local upperDay = BucketToScanDay(upperRevision)
         local currentScanDay = MarketSync.GetCurrentScanDay and MarketSync.GetCurrentScanDay() or math.floor(time() / 86400)
         local hotCutoff = currentScanDay - (MarketSync.RETENTION_HOT_DAYS or 7)
-        for key in pairs((realmDB and realmDB.PersonalData) or {}) do MarketSync.MergePersonalIntoGuild(key) end
-        for dbKey, data in pairs((realmDB and realmDB.GuildData) or {}) do
+        -- Every key in either store; the sent row is built from both stores.
+        local personalStore = (realmDB and realmDB.PersonalData) or {}
+        local guildStore = (realmDB and realmDB.GuildData) or {}
+        local keys = {}
+        for key in pairs(guildStore) do keys[key] = true end
+        for key in pairs(personalStore) do keys[key] = true end
+        for dbKey in pairs(keys) do
+            local p, g = personalStore[dbKey], guildStore[dbKey]
+            local newest = math.max(type(p) == "table" and tonumber(p.latestBucket) or 0,
+                type(g) == "table" and tonumber(g.latestBucket) or 0)
+            local data = newest >= since and newest > 0 and MarketSync.GetSyncRow(realmDB, dbKey) or nil
             local latestBucket = tonumber(data and data.latestBucket) or 0
             local verifiedHistory = data and data.vh
             if latestBucket > 0 and latestBucket >= since and type(verifiedHistory) == "table" then
@@ -2014,6 +2221,8 @@ function MarketSync.UpdateLocalDBByKey(key, price_or_day, day_or_histStr, qty_or
         
         if not realmDB.GuildData then realmDB.GuildData = {} end
         local pData = realmDB.GuildData
+        -- Rows and their latest bucket change here; recount on the next ADV.
+        MarketSync.InvalidateSyncCounts()
         if not pData[key] then pData[key] = { m=0, d=0, h={} } end
         if not pData[key].h then pData[key].h = {} end
         local verifiedCommit = MarketSync._Protocol2CommitInProgress == true
@@ -2395,8 +2604,12 @@ function MarketSync.BroadcastRecentData()
         print("|cFFFF8800[MarketSync]|r Main auction-house sync is currently disabled.")
         return false
     end
-    if not Auctionator or not Auctionator.Database or not Auctionator.Database.db then
-        print("|cFFFF0000[MarketSync]|r Auctionator Database not found.")
+    -- The framed stream sends MarketSync's own GuildData (FreezeTransferSource),
+    -- so Auctionator is not needed. Requiring it blocked Broadcast on Forever,
+    -- which scans natively without Auctionator.
+    local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
+    if not realmDB or not (next(realmDB.GuildData or {}) or next(realmDB.PersonalData or {})) then
+        print("|cFFFF8800[MarketSync]|r No scanned auction data to broadcast yet. Scan the Auction House first.")
         return false
     end
 

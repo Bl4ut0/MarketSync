@@ -183,8 +183,16 @@ end
 
 -- True when Low RAM mode should leave this index unbuilt until it is needed.
 -- Building Latest needs Personal and Guild, so keeping Latest builds both.
+-- Low RAM option: keep the Guild index loaded on its own, separate from the
+-- Main tab source. Guild sync reads saved guild data directly and never needs
+-- this index; the option only makes the Guild page open instantly.
+function MarketSync.LowRamKeepsGuild()
+    return MarketSyncDB and MarketSyncDB.LowRamMode and MarketSyncDB.LowRamKeepGuild == true or false
+end
+
 function MarketSync.IsLowRamDeferred(source)
     if not (MarketSyncDB and MarketSyncDB.LowRamMode) then return false end
+    if source == "guild" and MarketSync.LowRamKeepsGuild and MarketSync.LowRamKeepsGuild() then return false end
     local kept = MarketSync.LowRamKeptSource()
     if kept == source then return false end
     if kept == "latest" and (source == "personal" or source == "guild") then return false end
@@ -206,10 +214,21 @@ function MarketSync.ReleaseSourceIndexesForLowRam()
         PersonalIndexReady, PersonalTotal, PersonalResolved = false, 0, 0
         PersonalReleasedForLatest = true
     end
-    if kept ~= "guild" then
+    if kept ~= "guild" and not (MarketSync.LowRamKeepsGuild and MarketSync.LowRamKeepsGuild()) then
         GuildIndex, GuildPending = {}, {}
         GuildIndexReady, GuildTotal, GuildResolved = false, 0, 0
         GuildReleasedForLatest = true
+    end
+    MarketSync.CollectFreedMemory()
+    return true
+end
+
+-- A full collection over a large heap can stall a frame, so during combat only
+-- an incremental step runs; the normal collector finishes the work later.
+function MarketSync.CollectFreedMemory()
+    if InCombatLockdown and InCombatLockdown() then
+        collectgarbage("step", 0)
+        return false
     end
     collectgarbage("collect")
     return true
@@ -564,6 +583,29 @@ function MarketSync.InvalidateIndexCache()
     end
 end
 
+-- The row the Guild page shows for one item: your scan when it is newer than
+-- the guild sync data (ties keep your scan), otherwise the guild row. Data Pack
+-- rows never show on the Guild page. Returns the row and the index mode.
+function MarketSync.GetGuildViewRow(dbKey)
+    local realmDB = MarketSync.GetRealmDB()
+    local guild = realmDB.GuildData and realmDB.GuildData[dbKey]
+    local personal = realmDB.PersonalData and realmDB.PersonalData[dbKey]
+    if type(personal) ~= "table" or personal.source == "Data Pack" or not ((tonumber(personal.m) or 0) > 0) then
+        personal = nil
+    end
+    if type(guild) ~= "table" or not ((tonumber(guild.m) or 0) > 0) then
+        if guild and not personal then return guild, "guild" end
+        guild = nil
+    end
+    if personal and guild then
+        local timeOf = MarketSync.GetEntryObservedTime
+        if (timeOf(guild) or 0) > (timeOf(personal) or 0) then return guild, "guild" end
+        return personal, "personal"
+    end
+    if personal then return personal, "personal" end
+    return guild, "guild"
+end
+
 -- Auctionator provides the exact keys changed by a scan. Refresh only those
 -- personal rows; guild and neutral indices are independent of that source.
 local function ProcessPersonalDirtyKeys()
@@ -588,6 +630,17 @@ local function ProcessPersonalDirtyKeys()
         local isKnown = PersonalIndex[dbKey] ~= nil or PersonalPending[dbKey] ~= nil
         if isKnown ~= wasKnown then PersonalTotal = PersonalTotal + (isKnown and 1 or -1) end
         if (entry ~= nil) ~= wasResolved then PersonalResolved = PersonalResolved + (entry and 1 or -1) end
+        -- A new scan can make your row the newest on the Guild page too.
+        if GuildIndexReady and itemID then
+            local row, viewMode = MarketSync.GetGuildViewRow(dbKey)
+            if row then
+                local guildEntry = BuildIndexEntry(dbKey, itemID, row, viewMode)
+                if guildEntry then
+                    if not GuildIndex[dbKey] then GuildTotal, GuildResolved = GuildTotal + 1, GuildResolved + 1 end
+                    GuildIndex[dbKey] = guildEntry
+                end
+            end
+        end
         processed = processed + 1
     end
     if next(PersonalDirtyKeys) then
@@ -781,13 +834,28 @@ local function BuildSearchIndex(callback)
                 MarketSync.LogCacheEvent("|cff88aaff[Guild]|r On-Demand enabled (Low RAM). Skipping Guild index build.")
             end
         elseif liveStore and not GuildIndexReady then
-            for dbKey, data in pairs(liveStore) do
+            -- Guild page: each item shows your scan when it is newer than the
+            -- guild sync data, otherwise the guild data. Your scans are no longer
+            -- copied into GuildData, so items only you scanned come from Personal.
+            local realmGuild = MarketSync.GetRealmDB().GuildData
+            local guildKeys = {}
+            for dbKey in pairs(liveStore) do guildKeys[#guildKeys + 1] = dbKey end
+            if liveStore == realmGuild then
+                for dbKey, row in pairs(MarketSync.GetRealmDB().PersonalData or {}) do
+                    if liveStore[dbKey] == nil and type(row) == "table" and row.source ~= "Data Pack" then
+                        guildKeys[#guildKeys + 1] = dbKey
+                    end
+                end
+            end
+            for _, dbKey in ipairs(guildKeys) do
+                local data, viewMode = liveStore[dbKey], "guild"
+                if liveStore == realmGuild then data, viewMode = MarketSync.GetGuildViewRow(dbKey) end
                 local price = (type(data) == "table" and data.m) or (data and data.latest and data.latest.minUnitPrice)
                 if price and price > 0 then
                     local itemID = ParseItemID(dbKey) or (data.key and data.key.itemID)
                     if itemID then
                         GuildTotal = GuildTotal + 1
-                        local entry = BuildIndexEntry(dbKey, itemID, data, "guild")
+                        local entry = BuildIndexEntry(dbKey, itemID, data, viewMode)
                         if entry then
                             GuildIndex[dbKey] = entry
                             GuildResolved = GuildResolved + 1
@@ -896,6 +964,13 @@ local function BuildSearchIndex(callback)
             print("|cffff0000[MarketSync] Index error:|r", err)
             ticker:Cancel()
             if activeBuildTicker == ticker then activeBuildTicker = nil end
+            -- Reopen the build. Left set, PersonalIndexBuilding would make every
+            -- later load return early (so its callbacks never fire) and would stop
+            -- the Low RAM idle purge until /reload. Waiting callbacks are dropped
+            -- rather than run, so a repeating error cannot loop; the next load retries.
+            PersonalIndexBuilding = false
+            MarketSync.ForcePersonal, MarketSync.ForceGuild, MarketSync.ForceNeutral = nil, nil, nil
+            wipe(IndexCallbacks)
         end
     end)
     activeBuildTicker = ticker
@@ -1101,14 +1176,15 @@ function MarketSync.AddToGuildIncoming(dbKey)
         or (Auctionator and Auctionator.Database and Auctionator.Database.db)
     if not liveStore then return end
 
-    local data = liveStore[dbKey]
+    local data, viewMode = liveStore[dbKey], "guild"
+    -- A synced row only replaces your scan on the Guild page when it is newer.
+    if liveStore == MarketSync.GetRealmDB().GuildData then data, viewMode = MarketSync.GetGuildViewRow(dbKey) end
     if not data then return end
 
     local itemID = ParseItemID(dbKey)
     if not itemID then return end
 
-    -- Only build Guild entries here (forcePersonal = false)
-    local entry = BuildIndexEntry(dbKey, itemID, data, "guild")
+    local entry = BuildIndexEntry(dbKey, itemID, data, viewMode)
     if entry then
         if GuildSyncActive then
             -- Route to incoming buffer
@@ -2650,18 +2726,30 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
 end
 -- Force load specific caches on demand
 function MarketSync.LoadPersonalCache(callback)
+    -- A source loaded on request gets a full Low RAM idle window: mark it used
+    -- now and again once it is built, so the purge does not free it first.
+    MarketSync.TouchLowRamSource("personal")
     if not PersonalIndexReady then
         MarketSync.ForcePersonal = true
-        BuildSearchIndex(callback)
+        BuildSearchIndex(function()
+            MarketSync.TouchLowRamSource("personal")
+            if callback then callback() end
+        end)
     elseif callback then
         callback()
     end
 end
 
 function MarketSync.LoadGuildCache(callback)
+    -- A source loaded on request gets a full Low RAM idle window: mark it used
+    -- now and again once it is built, so the purge does not free it first.
+    MarketSync.TouchLowRamSource("guild")
     if not GuildIndexReady then
         MarketSync.ForceGuild = true
-        BuildSearchIndex(callback)
+        BuildSearchIndex(function()
+            MarketSync.TouchLowRamSource("guild")
+            if callback then callback() end
+        end)
     elseif callback then
         callback()
     end
@@ -2687,9 +2775,15 @@ function MarketSync.PreloadKeptSource()
 end
 
 function MarketSync.LoadNeutralCache(callback)
+    -- A source loaded on request gets a full Low RAM idle window: mark it used
+    -- now and again once it is built, so the purge does not free it first.
+    MarketSync.TouchLowRamSource("neutral")
     if not NeutralIndexReady then
         MarketSync.ForceNeutral = true
-        BuildSearchIndex(callback)
+        BuildSearchIndex(function()
+            MarketSync.TouchLowRamSource("neutral")
+            if callback then callback() end
+        end)
     elseif callback then
         callback()
     end
@@ -2758,6 +2852,7 @@ function MarketSync.PurgeIdleLowRamSources(now)
     for _, source in ipairs({ "personal", "guild", "neutral", "latest" }) do
         local keep = source == kept
             or (kept == "latest" and source == "latest")
+            or (source == "guild" and MarketSync.LowRamKeepsGuild and MarketSync.LowRamKeepsGuild())
         local lastUsed = lowRamLastUsed[source]
         if not keep and not SourceOnScreen(source)
             and (not lastUsed or now - lastUsed >= LOW_RAM_IDLE_SECONDS)
@@ -2769,7 +2864,7 @@ function MarketSync.PurgeIdleLowRamSources(now)
         if MarketSync.LogCacheEvent then
             MarketSync.LogCacheEvent("|cffffff00[Low RAM]|r Freed idle data: " .. table.concat(freed, ", "))
         end
-        collectgarbage("collect")
+        MarketSync.CollectFreedMemory()
     end
     return freed
 end

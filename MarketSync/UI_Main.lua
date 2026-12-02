@@ -352,13 +352,16 @@ local function CreateMainFrame()
                     -- The kept Main tab source stays loaded; only the rest is freed.
                     if MarketSync.LowRamKeptSource and MarketSync.LowRamKeptSource() then
                         if MarketSync.ReleaseSourceIndexesForLowRam then MarketSync.ReleaseSourceIndexesForLowRam() end
-                        collectgarbage("collect")
+                        if MarketSync.CollectFreedMemory then MarketSync.CollectFreedMemory() end
                         if lowRamIdleTicker then lowRamIdleTicker:Cancel(); lowRamIdleTicker = nil end
                         return
                     end
                     if MarketSync.InvalidateIndexCache then MarketSync.InvalidateIndexCache() end
-                    if MarketSyncDB.ItemInfoCache then wipe(MarketSyncDB.ItemInfoCache) end
-                    collectgarbage("collect")
+                    -- Only the auction indexes are freed. The saved item info cache
+                    -- (names, icons, quality) is small, is used by tooltips,
+                    -- Processing and crafting, and wiping it made every item
+                    -- "pending" again until the client re-requested its name.
+                    if MarketSync.CollectFreedMemory then MarketSync.CollectFreedMemory() end
                     print("|cFF00FF00[MarketSync]|r Low RAM Mode: 5-minute idle reached. Cache cleared and memory recovered.")
                     if lowRamIdleTicker then lowRamIdleTicker:Cancel(); lowRamIdleTicker = nil end
                 end, 1) -- Run exactly once after 5 minutes

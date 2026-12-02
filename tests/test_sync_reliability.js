@@ -137,3 +137,72 @@ for(const kind of ['BEGIN','DATA','END']){
  assert(MarketSync.SyncSendStats.errors==1)
  `);console.log('PASS elapsed-time/transport accounting, own prefixes, API results and legacy compatibility');
 }
+{
+ // Manual Broadcast sends MarketSync's own GuildData, so it must work on Forever
+ // where there is no Auctionator database.
+ const L=env();run(L,`
+ Auctionator=nil
+ local db=MarketSync.GetRealmDB()
+ db.GuildData={}; db.PersonalData={}; db.LatestBucket=nil
+ assert(MarketSync.BroadcastRecentData()==false,'nothing scanned yet: nothing to broadcast')
+ db.GuildData['2835']={m=5,latestBucket=997776,vh={['20787']='0:5:5cg'}}
+ db.LatestBucket=997776; db.SwarmTSF=1000
+ assert(MarketSync.BroadcastRecentData(),'Broadcast works without Auctionator')
+ `);console.log('PASS manual broadcast does not require Auctionator');
+}
+{
+ // Guild row counts are cached between advertisements and recounted after a change.
+ const L=env();run(L,`
+ local db=MarketSync.GetRealmDB()
+ db.GuildData={a={latestBucket=10},b={latestBucket=20},c={latestBucket=30}}
+ local walks=0
+ local realPairs=pairs
+ pairs=function(t) if t==db.GuildData then walks=walks+1 end return realPairs(t) end
+ assert(MarketSync.GetTotalGuildItemCount()==3 and MarketSync.CountRecentItemsBucket(20)==2)
+ local first=walks
+ for _=1,50 do MarketSync.GetTotalGuildItemCount();MarketSync.CountRecentItemsBucket(20) end
+ assert(walks==first,'repeat advertisements reuse the cached counts, walked '..(walks-first)..' more times')
+ db.GuildData.d={latestBucket=40};MarketSync.InvalidateSyncCounts()
+ assert(MarketSync.GetTotalGuildItemCount()==4 and MarketSync.CountRecentItemsBucket(20)==3,'a change is recounted')
+ db.PersonalData.e={m=5,latestBucket=50,observedAt=9}
+ MarketSync.MergePersonalIntoGuild('e')
+ assert(MarketSync.GetTotalGuildItemCount()==5,'merging a scan row invalidates the counts')
+ clock=clock+61;db.GuildData.f={latestBucket=60}
+ assert(MarketSync.GetTotalGuildItemCount()==6,'counts expire after a minute even without a signal')
+ pairs=realPairs
+ `);console.log('PASS guild row counts are cached and invalidated');
+}
+{
+ // Scans live only in PersonalData. Sync still sends them, and the one-time
+ // cleanup removes the copies older versions wrote into GuildData.
+ const L=env();run(L,`
+ local db=MarketSync.GetRealmDB()
+ local day=MarketSync.GetCurrentScanDay()
+ local bucket=day*48+5
+ db.GuildData={}
+ db.PersonalData={['777']={m=50,d=day,observedAt=900,latestBucket=bucket,h={[tostring(day)]='5:1e:2'},vh={[tostring(day)]='5:1e:2'}}}
+ db.LatestBucket=bucket;db.SwarmTSF=1000
+ assert(MarketSync.CountRecentItemsBucket(0)==1 and MarketSync.GetTotalGuildItemCount()==1,'your scan is advertised')
+ assert(MarketSync.StartDirectedBroadcast('M',0,bucket,1000,'LocalPlayer','Peer'))
+ Tick(200)
+ assert(#Accepted('BEGIN')==1 and #Accepted('DATA')>=1 and #Accepted('END')==1,'your scan is sent without a guild copy')
+
+ -- A guild row merged from both: your copied points go, guild members' points stay.
+ db.GuildData={
+  ['777']={source='Personal',m=50,latestBucket=bucket,h={[tostring(day)]='5:1e:2,9:2s:1'},vh={[tostring(day)]='5:1e:2'}},
+  ['778']={source='Personal',m=60,h={[tostring(day)]='4:1o:1'},vh={[tostring(day)]='4:1o:1'}},
+  ['900']={source='Peer',m=70,h={[tostring(day)]='3:1y:1'}},
+ }
+ db.PersonalData['778']={m=60,d=day,h={[tostring(day)]='4:1o:1'},vh={[tostring(day)]='4:1o:1'}}
+ db.GuildCopyCleanup=nil
+ local done=MarketSync.RemovePersonalCopiesFromGuild(db,1)
+ assert(done==false,'cleanup works in steps')
+ while not MarketSync.RemovePersonalCopiesFromGuild(db,1) do end
+ assert(db.GuildData['777'].h[tostring(day)]=='9:2s:1','a guild member point stays, your copied point goes')
+ assert(db.GuildData['777'].vh==nil,'copied sync history is removed')
+ assert(db.GuildData['778']==nil,'a row that only held your copied scan is deleted')
+ assert(db.GuildData['900'].h[tostring(day)]=='3:1y:1','rows from guild members are untouched')
+ assert(db.PersonalData['778'].h[tostring(day)]=='4:1o:1','your own scan data is untouched')
+ assert(MarketSync.RemovePersonalCopiesFromGuild(db)==true and db.GuildCopyCleanup==1,'runs once')
+ `);console.log('PASS scans stored once are still sent, and old guild copies are cleaned up');
+}

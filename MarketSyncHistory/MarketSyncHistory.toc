@@ -1,0 +1,11 @@
+## Interface: 16001, 120107, 120105, 120100, 120007, 120005, 120001, 120000, 50504, 50503, 38000, 20506, 20505, 11509, 11508
+## Title: MarketSync History
+## Notes: Older MarketSync price history. Loads only when Analytics needs it, so normal play keeps it out of memory.
+## Author: Alex Mammen
+## Version: 0.9.8-rc2
+## Dependencies: MarketSync
+## LoadOnDemand: 1
+## SavedVariables: MarketSyncHistoryDB
+## AllowLoadGameType: camelot, mainline, classic, tbc, wrath, cata, mists
+
+History.lua

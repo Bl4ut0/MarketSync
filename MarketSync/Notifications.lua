@@ -449,8 +449,10 @@ end
 local function GetMainTrackedPrice(realmDB, req, itemID, now, requireFresh)
     local dbKey = req.matchType == "dbKey" and NormalizeVariantMode(req.variantMode) == "exact_key"
         and req.matchValue or (itemID and tostring(itemID))
-    if not dbKey or (requireFresh and not IsFreshLocalObservation(
-        GetEntryByKey(realmDB.GuildData or realmDB.PersonalData, dbKey), now)) then
+    -- Your scans are stored only in PersonalData, so check the newer of the two.
+    local freshEntry = MarketSync.PickNewestMarketEntry and MarketSync.PickNewestMarketEntry(realmDB, dbKey)
+        or GetEntryByKey(realmDB.GuildData or realmDB.PersonalData, dbKey)
+    if not dbKey or (requireFresh and not IsFreshLocalObservation(freshEntry, now)) then
         return nil
     end
     if req.matchType == "dbKey" and NormalizeVariantMode(req.variantMode) == "exact_key" then

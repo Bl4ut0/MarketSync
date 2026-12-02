@@ -57,7 +57,7 @@ jobs:
           set -euo pipefail
           version=$(sed -n 's/^## Version: //p' MarketSync/MarketSync.toc)
           forever_version=$(sed -n 's/^## X-Forever-Target: \([^ ]*\).*/\1/p' MarketSync/MarketSync.toc)
-          interface=$(sed -n 's/^## Interface: //p' MarketSync/MarketSync.toc)
+          interface=$(sed -n '1s/^\xEF\xBB\xBF//; s/^## Interface: //p' MarketSync/MarketSync.toc)
           test -n "$version" && test -n "$forever_version"
           [[ ",$interface," == *",16001,"* ]]
           test "$(node -p 'require("./package.json").version')" = "$version"
@@ -134,10 +134,44 @@ jobs:
             --title "MarketSync $VERSION Beta $beta_number" \
             --notes-file "RELEASE-$VERSION.md"
 
+  publish-github-release:
+    # Every main release gets its GitHub release first. CurseForge only receives builds that have one.
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && needs.validate-and-package.outputs.release_ready == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.publish_existing_version == true || inputs.update_file_id != '')))
+    needs: validate-and-package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: marketsync-${{ needs.validate-and-package.outputs.version }}-${{ github.sha }}
+          path: dist
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate-and-package.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          # A retry (publish_existing_version or update_file_id) keeps the release that already exists.
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "GitHub release $tag already exists; keeping it."
+            exit 0
+          fi
+          gh release create "$tag" \
+            "dist/MarketSync-$VERSION.zip" \
+            "dist/MarketSync-$VERSION.zip.sha256" \
+            "dist/MarketSync-$VERSION.zip.manifest.json" \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "MarketSync $VERSION" \
+            --notes-file "RELEASE-$VERSION.md"
+
   publish-curseforge-prerelease:
     # Manual publication is an explicit recovery path for a failed upload of the current main version.
     if: github.ref == 'refs/heads/main' && ((github.event_name == 'push' && needs.validate-and-package.outputs.release_ready == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.publish_existing_version == true || inputs.update_file_id != '')))
-    needs: validate-and-package
+    needs: [validate-and-package, publish-github-release]
     runs-on: ubuntu-latest
     environment: curseforge-beta
     steps:
@@ -165,15 +199,28 @@ jobs:
             https://wow.curseforge.com/api/game/wow/versions)
           game_version_ids=$(python tools/curseforge_versions.py <<< "$versions")
           echo "Supported CurseForge versions: $(jq -c --argjson ids "$game_version_ids" '[.[] | select(.id as $id | $ids | index($id)) | {id, name, gameVersionTypeID}]' <<< "$versions")"
+          # Optional dependencies: the eight Forever data packs. Relations are set per file, so every
+          # upload must send them (project-level relations do not apply to new files).
+          relations=$(jq -cn '{projects: [
+            "marketsync-data-forever-normal-alliance",
+            "marketsync-data-forever-normal-horde",
+            "marketsync-data-forever-pvp-alliance",
+            "marketsync-data-forever-pvp-horde",
+            "marketsync-data-forever-roleplay-alliance",
+            "marketsync-data-forever-roleplay-horde",
+            "marketsync-data-forever-rp-pvp-alliance",
+            "marketsync-data-forever-rp-pvp-horde"
+          ] | map({slug: ., type: "optionalDependency"})}')
           metadata=$(jq -cn \
             --arg name "MarketSync Pre-Release $VERSION" \
             --arg changelog "$(cat "RELEASE-$VERSION.md")" \
             --argjson gameVersionIds "$game_version_ids" \
-            '{displayName: $name, gameVersions: $gameVersionIds, releaseType: "release", changelog: $changelog, changelogType: "markdown"}')
+            --argjson relations "$relations" \
+            '{displayName: $name, gameVersions: $gameVersionIds, releaseType: "release", changelog: $changelog, changelogType: "markdown", relations: $relations}')
           if [[ -n "$UPDATE_FILE_ID" ]]; then
             [[ "$UPDATE_FILE_ID" =~ ^[1-9][0-9]*$ ]]
             [[ "$PUBLISH_EXISTING" != true ]]
-            metadata=$(jq -cn --argjson id "$UPDATE_FILE_ID" --argjson ids "$game_version_ids" '{fileID: $id, gameVersions: $ids}')
+            metadata=$(jq -cn --argjson id "$UPDATE_FILE_ID" --argjson ids "$game_version_ids" --argjson relations "$relations" '{fileID: $id, gameVersions: $ids, relations: $relations}')
             if ! response=$(curl --fail-with-body --silent --show-error \
               -H "x-api-token: $CF_API_TOKEN" \
               --form-string "metadata=$metadata" \
