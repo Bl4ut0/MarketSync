@@ -21,7 +21,7 @@ StaticPopupDialogs["MARKETSYNC_CONFIRM_SESSION_MUTE"] = {
 }
 
 StaticPopupDialogs["MARKETSYNC_CONFIRM_MARKET_DATA_RESET"] = {
-    button2 = CANCEL or "Cancel",
+    button2 = CANCEL or MarketSync.L("POPUP_CANCEL"),
     OnAccept = function()
         if MarketSync.IsSyncBusy and MarketSync.IsSyncBusy() then
             print("|cFFFF8800[MarketSync]|r " .. MarketSync.L("MSG_RESET_CANCELED"))
@@ -52,10 +52,14 @@ StaticPopupDialogs["MARKETSYNC_CONFIRM_MARKET_DATA_RESET"] = {
 }
 
 local function RefreshLocalizedPopupText()
-    StaticPopupDialogs["MARKETSYNC_CONFIRM_SESSION_MUTE"].text = MarketSync.L("POPUP_MUTE_TEXT")
+    local muteDialog = StaticPopupDialogs["MARKETSYNC_CONFIRM_SESSION_MUTE"]
+    muteDialog.text = MarketSync.L("POPUP_MUTE_TEXT")
+    muteDialog.button1 = YES or MarketSync.L("POPUP_OKAY")
+    muteDialog.button2 = NO or MarketSync.L("POPUP_CANCEL")
     local resetDialog = StaticPopupDialogs["MARKETSYNC_CONFIRM_MARKET_DATA_RESET"]
     resetDialog.text = MarketSync.L("POPUP_RESET_TEXT")
     resetDialog.button1 = MarketSync.L("POPUP_RESET_BUTTON")
+    resetDialog.button2 = CANCEL or MarketSync.L("POPUP_CANCEL")
 end
 
 RefreshLocalizedPopupText()
@@ -870,7 +874,7 @@ local cardBeta = CreateCard(565, 122, cardSwarm, -16)
     if UIDropDownMenu_SetWidth then UIDropDownMenu_SetWidth(themeDropdown, 180) end
     if UIDropDownMenu_Initialize then
         UIDropDownMenu_Initialize(themeDropdown, function()
-            for _, theme in ipairs({{"auto", MarketSync.L("THEME_AUTO")}, {"forever", "Forever"}, {"legacy", "Legacy"}}) do
+            for _, theme in ipairs({{"auto", MarketSync.L("THEME_AUTO")}, {"forever", MarketSync.L("THEME_FOREVER")}, {"legacy", MarketSync.L("THEME_LEGACY")}}) do
                 local info = UIDropDownMenu_CreateInfo()
                 info.text, info.value = theme[2], theme[1]
                 info.checked = MarketSync.GetUIThemePreference and MarketSync.GetUIThemePreference() == theme[1]
@@ -886,8 +890,10 @@ local cardBeta = CreateCard(565, 122, cardSwarm, -16)
     table.insert(refreshControls, function()
         if UIDropDownMenu_SetText then
             local preference = MarketSync.GetUIThemePreference and MarketSync.GetUIThemePreference() or "auto"
-            UIDropDownMenu_SetText(themeDropdown, preference == "auto" and "Auto (" .. (MarketSync.GetUITheme() == "legacy" and "Legacy" or "Forever") .. ")"
-                or (preference == "legacy" and "Legacy" or "Forever"))
+            local resolvedThemeName = MarketSync.GetUITheme() == "legacy" and MarketSync.L("THEME_LEGACY") or MarketSync.L("THEME_FOREVER")
+            UIDropDownMenu_SetText(themeDropdown, preference == "auto"
+                and MarketSync.L("THEME_CURRENT_AUTO", resolvedThemeName)
+                or (preference == "legacy" and MarketSync.L("THEME_LEGACY") or MarketSync.L("THEME_FOREVER")))
         end
     end)
 
@@ -917,8 +923,13 @@ local cardBeta = CreateCard(565, 122, cardSwarm, -16)
                 info.checked = MarketSync.Locale.GetPreference() == opt.code
                 info.func = function()
                     if CloseDropDownMenus then CloseDropDownMenus() end
+                    local changed = MarketSync.Locale.GetPreference() ~= opt.code
                     MarketSync.Locale.SetPreference(opt.code)
                     if UIDropDownMenu_SetText then UIDropDownMenu_SetText(langDropdown, opt.name) end
+                    if RefreshLocalizedPopupText then RefreshLocalizedPopupText() end
+                    if changed and print then
+                        print(MarketSync.L("LANG_CHANGED_CHAT", opt.name))
+                    end
                 end
                 UIDropDownMenu_AddButton(info)
             end

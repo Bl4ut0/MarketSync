@@ -7,6 +7,56 @@ local NUM_RESULTS_TO_DISPLAY = 8
 local RESULT_HEIGHT = 37
 local FILTER_HEIGHT = 21
 
+local function BrowseL(key, fallback, ...)
+    if MarketSync and MarketSync.L then
+        local text = MarketSync.L(key, ...)
+        if text ~= key then return text end
+    end
+    if select("#", ...) > 0 then
+        return string.format(fallback, ...)
+    end
+    return fallback
+end
+
+-- UTF-8 aware case folding for Lua 5.1 (folds ASCII + Latin-1/French/German accents + Cyrillic)
+local function FoldSearchText(text)
+    if type(text) ~= "string" then return "" end
+    local s = text:gsub("^%s*(.-)%s*$", "%1"):lower()
+    -- Fold UTF-8 Latin-1 uppercase À-Ö (C3 80..96) & Ø-Þ (C3 98..9E) -> lowercase a0..be
+    s = s:gsub("\195([\128-\150\152-\158])", function(b)
+        return "\195" .. string.char(string.byte(b) + 32)
+    end)
+    -- Fold French Œ -> œ (C5 92 -> C5 93)
+    s = s:gsub("\197\146", "\197\147")
+    -- Fold Cyrillic А-П (D0 90..9F -> D0 B0..BF), Р-Я (D0 A0..AF -> D1 80..8F), Ё -> ё
+    s = s:gsub("\208([\144-\159])", function(b)
+        return "\208" .. string.char(string.byte(b) + 32)
+    end)
+    s = s:gsub("\208([\160-\175])", function(b)
+        return "\209" .. string.char(string.byte(b) - 32)
+    end)
+    s = s:gsub("\208\129", "\209\145")
+    return s
+end
+
+local function NativeClassLabel(classID, lKey, fallback)
+    local fn = (C_Item and C_Item.GetItemClassInfo) or GetItemClassInfo
+    if type(fn) == "function" and classID ~= nil then
+        local ok, label = pcall(fn, classID)
+        if ok and type(label) == "string" and label ~= "" then return label end
+    end
+    return BrowseL(lKey, fallback)
+end
+
+local function NativeSubClassLabel(classID, subClassID, fallback)
+    local fn = (C_Item and C_Item.GetItemSubClassInfo) or GetItemSubClassInfo
+    if type(fn) == "function" and classID ~= nil and subClassID ~= nil then
+        local ok, label = pcall(fn, classID, subClassID)
+        if ok and type(label) == "string" and label ~= "" then return label end
+    end
+    return fallback
+end
+
 -- ---- Money Formatter (colorized with g/s/c) ----
 local function FormatMoney(copper)
     if not copper or copper == 0 then return "|cff888888N/A|r" end
@@ -22,74 +72,74 @@ end
 
 -- ---- WoW Item Categories (matches native Auction House client) ----
 local CATEGORIES = {
-    { name = "Weapons", classID = 2, subs = {
+    { name = "Weapons", locKey = "BROWSE_CAT_WEAPONS", classID = 2, subs = {
         { name = "One-Handed",    subIDs = { 0, 4, 7, 13, 15 } },
         { name = "Two-Handed",    subIDs = { 1, 5, 6, 8, 10 } },
         { name = "Ranged",        subIDs = { 2, 3, 16, 18, 19 } },
-        { name = "Miscellaneous", subIDs = { 14, 20 } },
+        { name = "Miscellaneous", nativeSubID = 14, subIDs = { 14, 20 } },
     }},
-    { name = "Armor", classID = 4, subs = {
-        { name = "Plate",         subIDs = { 4 } },
-        { name = "Mail",          subIDs = { 3 } },
-        { name = "Leather",       subIDs = { 2 } },
-        { name = "Cloth",         subIDs = { 1 } },
-        { name = "Relic",         subIDs = { 7, 8, 9, 10, 11 } },
-        { name = "Miscellaneous", subIDs = { 0, 6 } },
+    { name = "Armor", locKey = "BROWSE_CAT_ARMOR", classID = 4, subs = {
+        { name = "Plate",         nativeSubID = 4, subIDs = { 4 } },
+        { name = "Mail",          nativeSubID = 3, subIDs = { 3 } },
+        { name = "Leather",       nativeSubID = 2, subIDs = { 2 } },
+        { name = "Cloth",         nativeSubID = 1, subIDs = { 1 } },
+        { name = "Relic",         nativeSubID = 11, subIDs = { 7, 8, 9, 10, 11 } },
+        { name = "Miscellaneous", nativeSubID = 0, subIDs = { 0, 6 } },
     }},
-    { name = "Containers", classID = 1, subs = {
-        { name = "Regular Bags",  subIDs = { 0 } },
+    { name = "Containers", locKey = "BROWSE_CAT_CONTAINERS", classID = 1, subs = {
+        { name = "Regular Bags",  nativeSubID = 0, subIDs = { 0 } },
         { name = "Ammo",          subIDs = { 10 }, extraClassID = 11 },
         { name = "Trade Bags",    subIDs = { 1, 2, 3, 4, 5, 6, 7, 8, 9 } },
     }},
-    { name = "Consumables", classID = 0, subs = {
-        { name = "Potion",           subIDs = { 1 } },
-        { name = "Elixir",           subIDs = { 2 } },
-        { name = "Flask",            subIDs = { 3 } },
-        { name = "Scroll",           subIDs = { 4 } },
-        { name = "Food & Drink",     subIDs = { 5 } },
-        { name = "Item Enhancement", subIDs = { 6 } },
-        { name = "Bandage",          subIDs = { 7 } },
-        { name = "Other",            subIDs = { 0 } },
+    { name = "Consumables", locKey = "BROWSE_CAT_CONSUMABLES", classID = 0, subs = {
+        { name = "Potion",           nativeSubID = 1, subIDs = { 1 } },
+        { name = "Elixir",           nativeSubID = 2, subIDs = { 2 } },
+        { name = "Flask",            nativeSubID = 3, subIDs = { 3 } },
+        { name = "Scroll",           nativeSubID = 4, subIDs = { 4 } },
+        { name = "Food & Drink",     nativeSubID = 5, subIDs = { 5 } },
+        { name = "Item Enhancement", nativeSubID = 6, subIDs = { 6 } },
+        { name = "Bandage",          nativeSubID = 7, subIDs = { 7 } },
+        { name = "Other",            nativeSubID = 0, subIDs = { 0 } },
     }},
-    { name = "Trade Goods", classID = 7, subs = {
-        { name = "Parts",         subIDs = { 1 } },
-        { name = "Explosives",    subIDs = { 2 } },
-        { name = "Devices",       subIDs = { 3 } },
-        { name = "Jewelcrafting", subIDs = { 4 } },
-        { name = "Cloth",         subIDs = { 5 } },
-        { name = "Leather",       subIDs = { 6 } },
-        { name = "Metal & Stone", subIDs = { 7 } },
-        { name = "Meat",          subIDs = { 8 } },
-        { name = "Herb",          subIDs = { 9 } },
-        { name = "Elemental",     subIDs = { 10 } },
-        { name = "Enchanting",    subIDs = { 12 } },
-        { name = "Other",         subIDs = { 0, 11 } },
+    { name = "Trade Goods", locKey = "BROWSE_CAT_TRADE_GOODS", classID = 7, subs = {
+        { name = "Parts",         nativeSubID = 1, subIDs = { 1 } },
+        { name = "Explosives",    nativeSubID = 2, subIDs = { 2 } },
+        { name = "Devices",       nativeSubID = 3, subIDs = { 3 } },
+        { name = "Jewelcrafting", nativeSubID = 4, subIDs = { 4 } },
+        { name = "Cloth",         nativeSubID = 5, subIDs = { 5 } },
+        { name = "Leather",       nativeSubID = 6, subIDs = { 6 } },
+        { name = "Metal & Stone", nativeSubID = 7, subIDs = { 7 } },
+        { name = "Meat",          nativeSubID = 8, subIDs = { 8 } },
+        { name = "Herb",          nativeSubID = 9, subIDs = { 9 } },
+        { name = "Elemental",     nativeSubID = 10, subIDs = { 10 } },
+        { name = "Enchanting",    nativeSubID = 12, subIDs = { 12 } },
+        { name = "Other",         nativeSubID = 0, subIDs = { 0, 11 } },
     }},
-    { name = "Ammo", classID = 6, subs = {
-        { name = "Arrow",  subIDs = { 2 } },
-        { name = "Bullet", subIDs = { 3 } },
+    { name = "Ammo", locKey = "BROWSE_CAT_AMMO", classID = 6, subs = {
+        { name = "Arrow",  nativeSubID = 2, subIDs = { 2 } },
+        { name = "Bullet", nativeSubID = 3, subIDs = { 3 } },
     }},
-    { name = "Recipes", classID = 9, subs = {
-        { name = "Book",                 subIDs = { 0 } },
-        { name = "Leatherworking",       subIDs = { 1 } },
-        { name = "Tailoring",           subIDs = { 2 } },
-        { name = "Engineering",          subIDs = { 3 } },
-        { name = "Blacksmithing",        subIDs = { 4 } },
-        { name = "Cooking",              subIDs = { 5 } },
-        { name = "Alchemy",              subIDs = { 6 } },
-        { name = "First Aid (Health)",   subIDs = { 7 } },
-        { name = "Enchanting",           subIDs = { 8 } },
-        { name = "Fishing",              subIDs = { 9 } },
-        { name = "Jewelcrafting",        subIDs = { 10 } },
+    { name = "Recipes", locKey = "BROWSE_CAT_RECIPES", classID = 9, subs = {
+        { name = "Book",                 nativeSubID = 0, subIDs = { 0 } },
+        { name = "Leatherworking",       nativeSubID = 1, subIDs = { 1 } },
+        { name = "Tailoring",            nativeSubID = 2, subIDs = { 2 } },
+        { name = "Engineering",          nativeSubID = 3, subIDs = { 3 } },
+        { name = "Blacksmithing",        nativeSubID = 4, subIDs = { 4 } },
+        { name = "Cooking",              nativeSubID = 5, subIDs = { 5 } },
+        { name = "Alchemy",              nativeSubID = 6, subIDs = { 6 } },
+        { name = "First Aid (Health)",   nativeSubID = 7, subIDs = { 7 } },
+        { name = "Enchanting",           nativeSubID = 8, subIDs = { 8 } },
+        { name = "Fishing",              nativeSubID = 9, subIDs = { 9 } },
+        { name = "Jewelcrafting",        nativeSubID = 10, subIDs = { 10 } },
     }},
-    { name = "Quest Items",   classID = 12 },
-    { name = "Miscellaneous", classID = 15, subs = {
-        { name = "Junk",           subIDs = { 0 } },
-        { name = "Reagent",        subIDs = { 1 } },
-        { name = "Companion Pets", subIDs = { 2 } },
-        { name = "Holiday",        subIDs = { 3 } },
-        { name = "Mount",          subIDs = { 5 } },
-        { name = "Other",          subIDs = { 4 } },
+    { name = "Quest Items",   locKey = "BROWSE_CAT_QUEST_ITEMS", classID = 12 },
+    { name = "Miscellaneous", locKey = "BROWSE_CAT_MISC", classID = 15, subs = {
+        { name = "Junk",           nativeSubID = 0, subIDs = { 0 } },
+        { name = "Reagent",        nativeSubID = 1, subIDs = { 1 } },
+        { name = "Companion Pets", nativeSubID = 2, subIDs = { 2 } },
+        { name = "Holiday",        nativeSubID = 3, subIDs = { 3 } },
+        { name = "Mount",          nativeSubID = 5, subIDs = { 5 } },
+        { name = "Other",          nativeSubID = 4, subIDs = { 4 } },
     }},
 }
 
@@ -455,7 +505,7 @@ local function BuildIndexEntry(dbKey, itemID, data, sourceMode, allowFallback)
         if exactTime then age = math.max(0, time() - exactTime) / 86400 end
     end
     local entry = {
-        name = displayName, nameLower = displayName:lower(), link = link,
+        name = displayName, nameLower = FoldSearchText(displayName), link = link,
         rarity = rarity or 1, ilvl = ilvl or 0, minLevel = minLevel or 0,
         icon = icon, classID = classID, subClassID = subClassID,
         price = price, age = age, dbKey = dbKey, itemID = itemID,
@@ -1586,7 +1636,7 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
 
     local rarityLabel = filterPopup:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     rarityLabel:SetPoint("TOPLEFT", 12, -59)
-    rarityLabel:SetText("Rarity")
+    rarityLabel:SetText(BrowseL("BROWSE_RARITY", "Rarity"))
     local rarityNames = { "Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Artifact" }
     local rarityChecks = {}
     local function ApplyAdvancedFilters()
@@ -1616,7 +1666,8 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
         check:SetChecked(true)
         local label = check:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         label:SetPoint("LEFT", check, "RIGHT", 3, 0)
-        label:SetText(name)
+        local nativeQName = _G["ITEM_QUALITY" .. (quality - 1) .. "_DESC"]
+        label:SetText((type(nativeQName) == "string" and nativeQName ~= "") and nativeQName or name)
         local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality - 1]
         if color then label:SetTextColor(color.r, color.g, color.b) end
         check:SetScript("OnClick", ApplyAdvancedFilters)
@@ -1627,7 +1678,7 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
     groupCheck:SetPoint("TOPLEFT", 9, -239)
     local groupLabel = groupCheck:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     groupLabel:SetPoint("LEFT", groupCheck, "RIGHT", 3, 0)
-    groupLabel:SetText("Group by category")
+    groupLabel:SetText(BrowseL("BROWSE_GROUP_CATEGORY", "Group by category"))
     groupCheck:SetScript("OnClick", function(self)
         panel.groupByCategory = self:GetChecked() == true
         panel:RunSearch()
@@ -1834,7 +1885,8 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
         local btnWidth = isLegacyFilters and 136 or 132
         local y = isLegacyFilters and 0 or 2
         for _, cat in ipairs(CATEGORIES) do
-            local btn = MakeFilterButton(self.filterChild, cat.name, 0, y, btnWidth)
+            local catLabel = NativeClassLabel(cat.classID, cat.locKey, cat.name)
+            local btn = MakeFilterButton(self.filterChild, catLabel, 0, y, btnWidth)
             btn.classID = cat.classID
             btn.isCategory = true
             local isCatSelected = (self.activeCategory == cat.classID and not self.activeSubCategory)
@@ -1862,7 +1914,10 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
 
             if self.expandedCategory == cat.classID and cat.subs then
                 for _, sub in ipairs(cat.subs) do
-                    local sbtn = MakeFilterButton(self.filterChild, sub.name, 12, y, btnWidth)
+                    local subLabel = (sub.nativeSubID ~= nil)
+                        and NativeSubClassLabel(cat.classID, sub.nativeSubID, sub.name)
+                        or sub.name
+                    local sbtn = MakeFilterButton(self.filterChild, subLabel, 12, y, btnWidth)
                     sbtn.classID = cat.classID
                     sbtn.subIDs = sub.subIDs
                     local isSubSelected = (self.activeSubCategory == sub.name and self.activeCategory == cat.classID)
@@ -2430,7 +2485,8 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
     -- --- SEARCH LOGIC ---
     function panel:RunSearch()
         if MarketSync.TouchLowRamSource then MarketSync.TouchLowRamSource(self.dataSource) end
-        local query = self.searchBox:GetText():lower()
+        local rawQuery = (self.searchBox and self.searchBox:GetText()) or ""
+        local query = FoldSearchText(rawQuery)
         self.currentResults = {}
         self.page = 0
 
@@ -2453,7 +2509,7 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
                     MarketSync.ForcePersonal = true
                     MarketSync.ForceGuild = true
                 end
-                self.noResultsText:SetText("Building index, please wait...")
+                self.noResultsText:SetText(BrowseL("BROWSE_BUILDING_INDEX", "Building index, please wait..."))
                 self.noResultsText:Show()
                 self:UpdateResults()
                 BuildSearchIndex(function() self:RunSearch() end)
@@ -2468,9 +2524,10 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
         local exactQuery = query:match('^"(.-)"$')
         local isExact = exactQuery ~= nil
         if isExact then
-            query = exactQuery
+            query = FoldSearchText(exactQuery)
         end
 
+        local numericIDQuery = query:match("^#?(%d+)$") or query:match("item:(%d+)")
         local minQueryLen = isExact and 1 or 2
 
         -- Use the appropriate index for this tab
@@ -2489,13 +2546,16 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
 
         local uniqueResults = {}
         for _, item in pairs(index) do
+            local foldedName = item.nameLower or FoldSearchText(item.name)
             local matchesQuery = false
-            if not isExact and #query < minQueryLen then
+            if numericIDQuery and item.itemID and tostring(item.itemID) == numericIDQuery then
+                matchesQuery = true
+            elseif not isExact and #query < minQueryLen and not numericIDQuery then
                 matchesQuery = true
             elseif isExact then
-                matchesQuery = (item.nameLower == query)
+                matchesQuery = (foldedName == query)
             else
-                matchesQuery = (item.nameLower:find(query, 1, true) ~= nil)
+                matchesQuery = (foldedName:find(query, 1, true) ~= nil)
             end
 
             local level = tonumber(item.minLevel) or 0
@@ -2538,15 +2598,15 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
 
         if #self.currentResults == 0 then
             if isGuild and GuildSyncActive then
-                self.noResultsText:SetText("Guild sync in progress... browsing available data.")
+                self.noResultsText:SetText(BrowseL("BROWSE_SYNC_GUILD", "Guild sync in progress... browsing available data."))
             elseif isNeutral and NeutralSyncActive then
-                self.noResultsText:SetText("Neutral sync in progress... browsing available data.")
+                self.noResultsText:SetText(BrowseL("BROWSE_SYNC_NEUTRAL", "Neutral sync in progress... browsing available data."))
             elseif isNeutral and NeutralTotal == 0 then
-                self.noResultsText:SetText("No neutral scan data found. Visit a neutral auction house and run a scan.")
+                self.noResultsText:SetText(BrowseL("BROWSE_NO_NEUTRAL", "No neutral scan data found. Visit a neutral auction house and run a scan."))
             elseif not isGuild and PersonalTotal == 0 then
-                self.noResultsText:SetText("No personal scan data found. Please run an Auction House scan to build your offline cache.")
+                self.noResultsText:SetText(BrowseL("BROWSE_NO_PERSONAL", "No personal scan data found. Please run an Auction House scan to build your offline cache."))
             else
-                self.noResultsText:SetText("No results found.")
+                self.noResultsText:SetText(BrowseL("BROWSE_NO_RESULTS", "No results found."))
             end
             self.noResultsText:Show()
         else
@@ -2599,7 +2659,8 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
         end
 
         local maxPage = math.max(0, math.ceil(total / NUM_RESULTS_TO_DISPLAY) - 1)
-        local statusStr = total .. " results (Page " .. (self.page+1) .. "/" .. (maxPage+1) .. ")"
+        local fmtNum = MarketSync.FormatLargeNumber or tostring
+        local statusStr = BrowseL("BROWSE_STATUS_RESULTS", "%s results (Page %d/%d)", fmtNum(total), self.page + 1, maxPage + 1)
         -- Show background index progress
         local idxStatus = MarketSync.GetIndexStatus and MarketSync.GetIndexStatus()
         if idxStatus then
@@ -2612,12 +2673,12 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
                 pending = idxStatus.neutralPending
             end
             if pending > 0 then
-                statusStr = statusStr .. " |cffff8800(" .. pending .. " resolving...)|r"
+                statusStr = statusStr .. " |cffff8800(" .. BrowseL("BROWSE_STATUS_RESOLVING", "%s resolving...", fmtNum(pending)) .. ")|r"
             end
             if isGuild and idxStatus.guildSyncActive and idxStatus.guildIncoming > 0 then
-                statusStr = statusStr .. " |cff00ff00(" .. idxStatus.guildIncoming .. " incoming)|r"
+                statusStr = statusStr .. " |cff00ff00(" .. BrowseL("BROWSE_STATUS_INCOMING", "%s incoming", fmtNum(idxStatus.guildIncoming)) .. ")|r"
             elseif isNeutral and idxStatus.neutralSyncActive and idxStatus.neutralIncoming > 0 then
-                statusStr = statusStr .. " |cff00ccff(" .. idxStatus.neutralIncoming .. " incoming)|r"
+                statusStr = statusStr .. " |cff00ccff(" .. BrowseL("BROWSE_STATUS_INCOMING", "%s incoming", fmtNum(idxStatus.neutralIncoming)) .. ")|r"
             end
         end
         self.pageText:SetText(statusStr)
@@ -2650,14 +2711,10 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
                 end
 
                 local notice = self.lowRamNotice
-                local function Thousands(n)
-                    local text = tostring(math.floor(n or 0))
-                    local formatted = text:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-                    return (formatted:gsub("^,", ""))
-                end
+                local fmtNum = MarketSync.FormatLargeNumber or tostring
                 if notice.stats then
-                    notice.stats:SetText(string.format("|cffffd100%s|r items stored   |cff888888-|r   about |cffffd100%.1f MB|r saved",
-                        Thousands(totalStored), estMB))
+                    notice.stats:SetText(BrowseL("BROWSE_LOW_RAM_STATS", "|cffffd100%s|r items stored   |cff888888-|r   about |cffffd100%.1f MB|r saved",
+                        fmtNum(totalStored), estMB))
                 end
                 -- Show "loading" only when this tab's own source was requested and a build is running.
                 -- A build for another source must not make this tab look loaded or loading.
@@ -2665,17 +2722,17 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
                     or (self.dataSource == "guild" and MarketSync.ForceGuild)
                     or (self.dataSource == "personal" and MarketSync.ForcePersonal)
                 if PersonalIndexBuilding and requested then
-                    if notice.title then notice.title:SetText("Loading scan data...") end
-                    notice.text:SetText("Building this tab's search list. Results appear when it is ready.")
+                    if notice.title then notice.title:SetText(BrowseL("BROWSE_LOW_RAM_LOADING_TITLE", "Loading scan data...")) end
+                    notice.text:SetText(BrowseL("BROWSE_LOW_RAM_LOADING_DESC", "Building this tab's search list. Results appear when it is ready."))
                     if notice.btnLoad then
-                        notice.btnLoad:SetText("Loading...")
+                        notice.btnLoad:SetText(BrowseL("BROWSE_LOADING_BTN", "Loading..."))
                         if notice.btnLoad.SetEnabled then notice.btnLoad:SetEnabled(false) end
                     end
                 else
-                    if notice.title then notice.title:SetText("Search list not loaded") end
-                    notice.text:SetText("Low RAM mode keeps this tab's scan data out of memory until you need it.")
+                    if notice.title then notice.title:SetText(BrowseL("BROWSE_LOW_RAM_TITLE", "Search list not loaded")) end
+                    notice.text:SetText(BrowseL("BROWSE_LOW_RAM_DESC", "Low RAM mode keeps this tab's scan data out of memory until you need it."))
                     if notice.btnLoad then
-                        notice.btnLoad:SetText("Load Scan Data")
+                        notice.btnLoad:SetText(BrowseL("BROWSE_LOAD_BTN", "Load Scan Data"))
                         if notice.btnLoad.SetEnabled then notice.btnLoad:SetEnabled(true) end
                     end
                 end

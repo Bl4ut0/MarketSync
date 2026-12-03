@@ -51,13 +51,16 @@ end
 
 local function ResolveItemName(itemID)
     if not itemID then return nil end
-    local cache = MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[itemID]
-    if cache and cache.n then return cache.n end
-    local name = C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(itemID)
-    if not name and GetItemInfo then
-        name = GetItemInfo(itemID)
+    if MarketSync.ResolveLiveOrCachedItem then
+        local name = MarketSync.ResolveLiveOrCachedItem(itemID)
+        if name then return name end
     end
-    return name
+    local name = (MarketSync.GetItemInfo and MarketSync.GetItemInfo(itemID))
+        or (C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(itemID))
+        or (GetItemInfo and GetItemInfo(itemID))
+    if name then return name end
+    local cache = MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[itemID]
+    return cache and cache.n or nil
 end
 
 local function StripColorCodes(text)

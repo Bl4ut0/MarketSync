@@ -1540,8 +1540,6 @@ end
 
 local function GetItemName(itemID)
     if not itemID then return nil end
-    local cached = MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[itemID]
-    if cached and cached.n then return cached.n end
     local name, _, _, _, _, _, _, _, _, _, sellPrice = SafeGetItemInfo(itemID)
     if name and MarketSyncDB and MarketSyncDB.ItemInfoCache then
         MarketSyncDB.ItemInfoCache[itemID] = MarketSyncDB.ItemInfoCache[itemID] or {}
@@ -1549,8 +1547,10 @@ local function GetItemName(itemID)
         if tonumber(sellPrice) ~= nil then
             MarketSyncDB.ItemInfoCache[itemID].sp = tonumber(sellPrice)
         end
+        return name
     end
-    return name
+    local cached = MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[itemID]
+    return cached and cached.n or nil
 end
 
 function MarketSync.GetVendorSellPrice(itemID, cacheOnly)

@@ -613,12 +613,12 @@ local function CreateMainFrame()
         }
         
         local tooltips = {
-            "Browse your personal or guild Auction House data. Use Source to switch.",
-            "Browse data from the Neutral Auction House.",
-            "Inspect in-depth price trends, historical distribution, and market metrics.",
-            "Organized controls on the left, auction-style arbitrage and crafting results on the right.",
-            "Track targets by threshold and watch lists.",
-            "Maintenance, task and resource monitoring. Configure options under AddOns settings.",
+            MarketSync.L("TAB_MAIN_TIP"),
+            MarketSync.L("TAB_NEUTRAL_TIP"),
+            MarketSync.L("TAB_ANALYTICS_TIP"),
+            MarketSync.L("TAB_PROCESSING_TIP"),
+            MarketSync.L("TAB_ALERTS_TIP"),
+            MarketSync.L("TAB_DEBUG_TIP"),
         }
 
         local versionStr = "v" .. tostring(MarketSync.GetAddOnMetadata("MarketSync", "Version") or "1.0")
@@ -1625,8 +1625,8 @@ local function CreateMainFrame()
     lblDebug:SetText("Debug")
 
     local smartRulesFrame = (MarketSync.Theme and MarketSync.Theme.CreateStandardWindow
-        and MarketSync.Theme.CreateStandardWindow("MarketSyncSmartRulesFrame", "Smart Bandwidth Rules", 460, 326, "Interface\\Icons\\Spell_Nature_TimeStop"))
-        or MarketSync.CreateModernDialog("MarketSyncSmartRulesFrame", 460, 326, "|cFFFFD100Smart Bandwidth Rules|r")
+        and MarketSync.Theme.CreateStandardWindow("MarketSyncSmartRulesFrame", MarketSync.L("RULES_TITLE"), 460, 326, "Interface\\Icons\\Spell_Nature_TimeStop"))
+        or MarketSync.CreateModernDialog("MarketSyncSmartRulesFrame", 460, 326, "|cFFFFD100" .. MarketSync.L("RULES_TITLE") .. "|r")
     smartRulesFrame:SetPoint("CENTER")
 
     local isLegacyPopup = MarketSync.IsLegacyUITheme and MarketSync.IsLegacyUITheme()
@@ -1634,7 +1634,7 @@ local function CreateMainFrame()
     swDesc:SetPoint("TOPLEFT", 68, isLegacyPopup and -41 or -34)
     swDesc:SetWidth(372)
     swDesc:SetJustifyH("LEFT")
-    swDesc:SetText("|cff888888Automatically suspend background operations to protect your network ping.|r")
+    swDesc:SetText("|cff888888" .. MarketSync.L("RULES_DESC") .. "|r")
 
     local rulesInset = MarketSync.CreateModernInset(smartRulesFrame, 18, isLegacyPopup and -72 or -68, 424, isLegacyPopup and 206 or 212)
 
@@ -1655,28 +1655,28 @@ local function CreateMainFrame()
 
     local syncLabel = rulesInset:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     syncLabel:SetPoint("TOPLEFT", 16, -14)
-    syncLabel:SetText("|cffffd700Allow Swarm Sync in:|r")
+    syncLabel:SetText("|cffffd700" .. MarketSync.L("RULES_SWARM_HDR") .. "|r")
 
-    CreateSmartCheckbox(rulesInset, "Combat", "AllowSyncInCombat", 20, -36)
-    CreateSmartCheckbox(rulesInset, "Raids", "AllowSyncInRaid", 20, -66)
-    CreateSmartCheckbox(rulesInset, "Dungeons / Parties", "AllowSyncInDungeon", 20, -96)
-    CreateSmartCheckbox(rulesInset, "Battlegrounds", "AllowSyncInPvP", 20, -126)
-    CreateSmartCheckbox(rulesInset, "Arenas", "AllowSyncInArena", 20, -156)
+    CreateSmartCheckbox(rulesInset, MarketSync.L("RULES_COMBAT"), "AllowSyncInCombat", 20, -36)
+    CreateSmartCheckbox(rulesInset, MarketSync.L("RULES_RAIDS"), "AllowSyncInRaid", 20, -66)
+    CreateSmartCheckbox(rulesInset, MarketSync.L("RULES_DUNGEONS"), "AllowSyncInDungeon", 20, -96)
+    CreateSmartCheckbox(rulesInset, MarketSync.L("RULES_BGS"), "AllowSyncInPvP", 20, -126)
+    CreateSmartCheckbox(rulesInset, MarketSync.L("RULES_ARENAS"), "AllowSyncInArena", 20, -156)
 
     local cacheLabel = rulesInset:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     cacheLabel:SetPoint("TOPLEFT", 216, -14)
-    cacheLabel:SetText("|cffffd700Allow Cache Indexer in:|r")
+    cacheLabel:SetText("|cffffd700" .. MarketSync.L("RULES_CACHE_HDR") .. "|r")
 
-    CreateSmartCheckbox(rulesInset, "Combat", "AllowCacheInCombat", 220, -36)
-    CreateSmartCheckbox(rulesInset, "Raids", "AllowCacheInRaid", 220, -66)
-    CreateSmartCheckbox(rulesInset, "Dungeons / Parties", "AllowCacheInDungeon", 220, -96)
-    CreateSmartCheckbox(rulesInset, "Battlegrounds", "AllowCacheInPvP", 220, -126)
-    CreateSmartCheckbox(rulesInset, "Arenas", "AllowCacheInArena", 220, -156)
+    CreateSmartCheckbox(rulesInset, MarketSync.L("RULES_COMBAT"), "AllowCacheInCombat", 220, -36)
+    CreateSmartCheckbox(rulesInset, MarketSync.L("RULES_RAIDS"), "AllowCacheInRaid", 220, -66)
+    CreateSmartCheckbox(rulesInset, MarketSync.L("RULES_DUNGEONS"), "AllowCacheInDungeon", 220, -96)
+    CreateSmartCheckbox(rulesInset, MarketSync.L("RULES_BGS"), "AllowCacheInPvP", 220, -126)
+    CreateSmartCheckbox(rulesInset, MarketSync.L("RULES_ARENAS"), "AllowCacheInArena", 220, -156)
 
     local btnCloseRules = CreateFrame("Button", nil, smartRulesFrame, "UIPanelButtonTemplate")
     btnCloseRules:SetSize(80, 22)
     btnCloseRules:SetPoint("BOTTOMRIGHT", smartRulesFrame, "BOTTOMRIGHT", -18, isLegacyPopup and 14 or 10)
-    btnCloseRules:SetText("Close")
+    btnCloseRules:SetText(MarketSync.L("BTN_CLOSE"))
     btnCloseRules:SetScript("OnClick", function() smartRulesFrame:Hide() end)
 
     MarketSync.SmartRulesFrame = smartRulesFrame
@@ -1712,14 +1712,14 @@ local function CreateMainFrame()
     -- ================================================================
     local userMgmtFrame = (MarketSync.Theme and MarketSync.Theme.CreateStandardWindow
         and MarketSync.Theme.CreateStandardWindow("MarketSyncUserMgmt", "User Management", 460, 490, "Interface\\Icons\\INV_Misc_GroupLooking"))
-        or MarketSync.CreateModernDialog("MarketSyncUserMgmt", 460, 490, "|cFFFFD100User Management|r")
+        or MarketSync.CreateModernDialog("MarketSyncUserMgmt", 460, 490, "|cFFFFD100" .. MarketSync.L("UM_TITLE") .. "|r")
     userMgmtFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
 
     local umDesc = userMgmtFrame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     umDesc:SetPoint("TOPLEFT", 68, isLegacyPopup and -41 or -34)
     umDesc:SetWidth(372)
     umDesc:SetJustifyH("LEFT")
-    umDesc:SetText("|cff888888Manage peer sync status. Blocked users' data is not accepted or stored.|r")
+    umDesc:SetText("|cff888888" .. MarketSync.L("UM_DESC") .. "|r")
 
     -- Manual Block Input Box & Button
     local addBox = CreateFrame("EditBox", nil, userMgmtFrame, "InputBoxTemplate")
@@ -1731,7 +1731,7 @@ local function CreateMainFrame()
 
     local addPlaceholder = addBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     addPlaceholder:SetPoint("LEFT", 4, 0)
-    addPlaceholder:SetText("Enter player name to block...")
+    addPlaceholder:SetText(MarketSync.L("UM_PLACEHOLDER"))
     addBox:SetScript("OnTextChanged", function(self)
         if self:GetText() == "" then addPlaceholder:Show() else addPlaceholder:Hide() end
     end)
@@ -1742,16 +1742,16 @@ local function CreateMainFrame()
     local addBtn = CreateFrame("Button", nil, userMgmtFrame, "UIPanelButtonTemplate")
     addBtn:SetSize(96, 22)
     addBtn:SetPoint("LEFT", addBox, "RIGHT", 10, 0)
-    addBtn:SetText("Block Player")
+    addBtn:SetText(MarketSync.L("UM_BTN_BLOCK_PLAYER"))
 
     -- Column Headers
-    local hdrPlayer = MarketSync.CreateAHColumnHeader(userMgmtFrame, 224, 20, "Player")
+    local hdrPlayer = MarketSync.CreateAHColumnHeader(userMgmtFrame, 224, 20, MarketSync.L("UM_COL_PLAYER"))
     hdrPlayer:SetPoint("TOPLEFT", 18, -98)
 
-    local hdrStatus = MarketSync.CreateAHColumnHeader(userMgmtFrame, 90, 20, "Status")
+    local hdrStatus = MarketSync.CreateAHColumnHeader(userMgmtFrame, 90, 20, MarketSync.L("UM_COL_STATUS"))
     hdrStatus:SetPoint("LEFT", hdrPlayer, "RIGHT", 0, 0)
 
-    local hdrAction = MarketSync.CreateAHColumnHeader(userMgmtFrame, 110, 20, "Action")
+    local hdrAction = MarketSync.CreateAHColumnHeader(userMgmtFrame, 110, 20, MarketSync.L("UM_COL_ACTION"))
     hdrAction:SetPoint("LEFT", hdrStatus, "RIGHT", 0, 0)
 
     -- Inset Panel for table rows
@@ -1782,16 +1782,16 @@ local function CreateMainFrame()
     emptyText:SetPoint("TOP", umScrollChild, "TOP", 0, -50)
     emptyText:SetWidth(340)
     emptyText:SetJustifyH("CENTER")
-    emptyText:SetText("|cff888888No sync peers recorded yet.|r\n|cff555555Synced guild members or blocked players will appear here.|r")
+    emptyText:SetText("|cff888888" .. MarketSync.L("UM_EMPTY") .. "|r")
 
     local summaryText = userMgmtFrame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     summaryText:SetPoint("LEFT", userMgmtFrame, "BOTTOMLEFT", 16, 22)
-    summaryText:SetText("Total: 0 peers")
+    summaryText:SetText(MarketSync.L("UM_TOTAL_ZERO"))
 
     local btnCloseUserMgmt = CreateFrame("Button", nil, userMgmtFrame, "UIPanelButtonTemplate")
     btnCloseUserMgmt:SetSize(80, 22)
     btnCloseUserMgmt:SetPoint("BOTTOMRIGHT", userMgmtFrame, "BOTTOMRIGHT", -18, isLegacyPopup and 14 or 12)
-    btnCloseUserMgmt:SetText("Close")
+    btnCloseUserMgmt:SetText(MarketSync.L("BTN_CLOSE"))
     btnCloseUserMgmt:SetScript("OnClick", function() userMgmtFrame:Hide() end)
 
     local blockRows = {}
@@ -1871,12 +1871,12 @@ local function CreateMainFrame()
             row.nameText:SetText(user)
             if isBlocked then
                 blockedCount = blockedCount + 1
-                row.statusText:SetText("|cffff4444Blocked|r")
-                row.btn:SetText("Unblock")
+                row.statusText:SetText("|cffff4444" .. MarketSync.L("UM_STATUS_BLOCKED") .. "|r")
+                row.btn:SetText(MarketSync.L("UM_BTN_UNBLOCK"))
             else
                 activeCount = activeCount + 1
-                row.statusText:SetText("|cff00ff00Active|r")
-                row.btn:SetText("Block")
+                row.statusText:SetText("|cff00ff00" .. MarketSync.L("UM_STATUS_ACTIVE") .. "|r")
+                row.btn:SetText(MarketSync.L("UM_BTN_BLOCK"))
             end
             row.btn.user = user
             row:SetPoint("TOPLEFT", 0, -(count - 1) * 25)
@@ -1887,10 +1887,10 @@ local function CreateMainFrame()
 
         if count == 0 then
             emptyText:Show()
-            summaryText:SetText("Total: 0 peers")
+            summaryText:SetText(MarketSync.L("UM_TOTAL_ZERO"))
         else
             emptyText:Hide()
-            summaryText:SetText(string.format("Total: %d peers (|cff00ff00%d Active|r, |cffff4444%d Blocked|r)", count, activeCount, blockedCount))
+            summaryText:SetText(MarketSync.L("UM_TOTAL_FMT", count, activeCount, blockedCount))
         end
     end
 
@@ -2077,10 +2077,10 @@ local function CreateMainFrame()
         return { frame = card, value = val, sub = sub }
     end
 
-    local kpiRam = CreateKpiCard(70, "MarketSync RAM")
-    local kpiPack = CreateKpiCard(258, "MarketSyncData Pack")
-    local kpiIndex = CreateKpiCard(446, "Search Indexes")
-    local kpiSync = CreateKpiCard(634, "Sync & Scanner")
+    local kpiRam = CreateKpiCard(70, MarketSync.L("DBG_KPI_RAM"))
+    local kpiPack = CreateKpiCard(258, MarketSync.L("DBG_KPI_PACK"))
+    local kpiIndex = CreateKpiCard(446, MarketSync.L("DBG_KPI_INDEX"))
+    local kpiSync = CreateKpiCard(634, MarketSync.L("DBG_KPI_SYNC"))
 
     local function DebugButton(parent, label, x, y, width, callback, smallFont)
         local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
@@ -2102,62 +2102,62 @@ local function CreateMainFrame()
     local dbgBtnFullW = dbgLeftW - dbgPadX * 2
     local dbgBtnHalfW = isLegacyDebug and 120 or 121
     local dbgBtnRightX = dbgPadX + dbgBtnHalfW + (dbgBtnFullW - dbgBtnHalfW * 2)
-    local hubHdr = MarketSync.CreateAHColumnHeader(SettingsContent, dbgLeftW, 22, "|cffffd100Diagnostics & Admin Hub|r")
+    local hubHdr = MarketSync.CreateAHColumnHeader(SettingsContent, dbgLeftW, 22, "|cffffd100" .. MarketSync.L("DBG_HUB_TITLE") .. "|r")
     hubHdr:SetPoint("TOPLEFT", dbgLeftX, -97)
     local debugTools = MarketSync.CreateModernInset(SettingsContent, dbgLeftX, -119, dbgLeftW, 160)
 
-    DebugButton(debugTools, "Open Diagnostics Console", dbgPadX, -10, dbgBtnFullW, function()
+    DebugButton(debugTools, MarketSync.L("DBG_BTN_CONSOLE"), dbgPadX, -10, dbgBtnFullW, function()
         if MarketSync.OpenDiagnosticsHub then
             MarketSync.OpenDiagnosticsHub("tasks")
         elseif MarketSync.ToggleTaskManager then
             MarketSync.ToggleTaskManager()
         end
     end)
-    DebugButton(debugTools, "Task Manager", dbgPadX, -41, dbgBtnHalfW, function()
+    DebugButton(debugTools, MarketSync.L("DBG_BTN_TASKS"), dbgPadX, -41, dbgBtnHalfW, function()
         if MarketSync.ToggleTaskManager then MarketSync.ToggleTaskManager() end
     end, true)
-    DebugButton(debugTools, "Rate Limiter", dbgBtnRightX, -41, dbgBtnHalfW, function()
+    DebugButton(debugTools, MarketSync.L("DBG_BTN_RATE"), dbgBtnRightX, -41, dbgBtnHalfW, function()
         if MarketSync.ToggleRateMonitor then MarketSync.ToggleRateMonitor() end
     end, true)
-    DebugButton(debugTools, "Network & Swarm", dbgPadX, -70, dbgBtnHalfW, function()
+    DebugButton(debugTools, MarketSync.L("DBG_BTN_NETWORK"), dbgPadX, -70, dbgBtnHalfW, function()
         if MarketSync.ToggleNetworkMonitor then MarketSync.ToggleNetworkMonitor() end
     end, true)
-    DebugButton(debugTools, "Data Pack", dbgBtnRightX, -70, dbgBtnHalfW, function()
+    DebugButton(debugTools, MarketSync.L("DBG_BTN_PACK"), dbgBtnRightX, -70, dbgBtnHalfW, function()
         if MarketSync.OpenDiagnosticsDataPack then
             MarketSync.OpenDiagnosticsDataPack()
         elseif MarketSync.ReviewMarketSyncData then
             MarketSync.ReviewMarketSyncData()
         end
     end, true)
-    DebugButton(debugTools, "Smart Rules", dbgPadX, -99, dbgBtnHalfW, function()
+    DebugButton(debugTools, MarketSync.L("DBG_BTN_RULES"), dbgPadX, -99, dbgBtnHalfW, function()
         if MarketSync.ShowSmartRulesDialog then MarketSync.ShowSmartRulesDialog() end
     end, true)
-    DebugButton(debugTools, "Peer Blocklist", dbgBtnRightX, -99, dbgBtnHalfW, function()
+    DebugButton(debugTools, MarketSync.L("DBG_BTN_BLOCKLIST"), dbgBtnRightX, -99, dbgBtnHalfW, function()
         if MarketSync.ShowUserManagementDialog then MarketSync.ShowUserManagementDialog() end
     end, true)
     local hubHint = debugTools:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     hubHint:SetPoint("BOTTOMLEFT", dbgPadX, 9)
     hubHint:SetWidth(dbgBtnFullW)
     hubHint:SetJustifyH("LEFT")
-    hubHint:SetText("Opens the unified 4-tab Diagnostics window.")
+    hubHint:SetText(MarketSync.L("DBG_HUB_HINT"))
 
-    local maintHdr = MarketSync.CreateAHColumnHeader(SettingsContent, dbgLeftW, 22, "|cffffd100Maintenance & Settings|r")
+    local maintHdr = MarketSync.CreateAHColumnHeader(SettingsContent, dbgLeftW, 22, "|cffffd100" .. MarketSync.L("DBG_MAINT_TITLE") .. "|r")
     maintHdr:SetPoint("TOPLEFT", dbgLeftX, -286)
     local maintBox = MarketSync.CreateModernInset(SettingsContent, dbgLeftX, -308, dbgLeftW, 100)
 
-    DebugButton(maintBox, "Rebuild Index", dbgPadX, -10, dbgBtnHalfW, function()
+    DebugButton(maintBox, MarketSync.L("DBG_BTN_REBUILD"), dbgPadX, -10, dbgBtnHalfW, function()
         if MarketSync.InvalidateIndexCache then MarketSync.InvalidateIndexCache() end
         if MarketSync.BuildSearchIndex then MarketSync.BuildSearchIndex() end
     end, true)
-    DebugButton(maintBox, "Print Snapshot", dbgBtnRightX, -10, dbgBtnHalfW, function()
+    DebugButton(maintBox, MarketSync.L("DBG_BTN_SNAPSHOT"), dbgBtnRightX, -10, dbgBtnHalfW, function()
         if MarketSync.PrintDiagnosticsSnapshot then MarketSync.PrintDiagnosticsSnapshot() end
     end, true)
-    DebugButton(maintBox, "AddOn Settings", dbgPadX, -40, dbgBtnHalfW, function()
+    DebugButton(maintBox, MarketSync.L("DBG_BTN_SETTINGS"), dbgPadX, -40, dbgBtnHalfW, function()
         if MarketSync.OpenSettings then MarketSync.OpenSettings() end
     end, true)
-    DebugButton(maintBox, "Reset Data...", dbgBtnRightX, -40, dbgBtnHalfW, function()
+    DebugButton(maintBox, MarketSync.L("DBG_BTN_RESET"), dbgBtnRightX, -40, dbgBtnHalfW, function()
         if MarketSync.IsSyncBusy and MarketSync.IsSyncBusy() then
-            print("|cFFFF8800[MarketSync]|r Wait for the active sync to finish before resetting data.")
+            print("|cFFFF8800[MarketSync]|r " .. MarketSync.L("DBG_WAIT_SYNC"))
         elseif StaticPopup_Show then
             StaticPopup_Show("MARKETSYNC_CONFIRM_MARKET_DATA_RESET")
         end
@@ -2166,7 +2166,7 @@ local function CreateMainFrame()
     maintNote:SetPoint("BOTTOMLEFT", dbgPadX, 9)
     maintNote:SetWidth(dbgBtnFullW)
     maintNote:SetJustifyH("LEFT")
-    maintNote:SetText("*Shared provider store excluded from subtotal.")
+    maintNote:SetText(MarketSync.L("DBG_MAINT_NOTE"))
 
     -- Bottom footer slot status (keeps Classic bottom-left well neatly populated)
     local debugFooterStatus = SettingsContent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -2176,11 +2176,11 @@ local function CreateMainFrame()
     if debugFooterStatus.SetWordWrap then debugFooterStatus:SetWordWrap(false) end
 
     -- Right Column: Striped Storage & Data Pack Footprint Table
-    local colSource = MarketSync.CreateAHColumnHeader(SettingsContent, 240, 22, "Component / Data Source")
+    local colSource = MarketSync.CreateAHColumnHeader(SettingsContent, 240, 22, MarketSync.L("DBG_COL_SOURCE"))
     colSource:SetPoint("TOPLEFT", 302, -97)
-    local colRecords = MarketSync.CreateAHColumnHeader(SettingsContent, 144, 22, "Records / Scope")
+    local colRecords = MarketSync.CreateAHColumnHeader(SettingsContent, 144, 22, MarketSync.L("DBG_COL_RECORDS"))
     colRecords:SetPoint("LEFT", colSource, "RIGHT", 0, 0)
-    local colSize = MarketSync.CreateAHColumnHeader(SettingsContent, 128, 22, "Footprint")
+    local colSize = MarketSync.CreateAHColumnHeader(SettingsContent, 128, 22, MarketSync.L("DBG_COL_FOOTPRINT"))
     colSize:SetPoint("LEFT", colRecords, "RIGHT", 0, 0)
 
     local debugResources = MarketSync.CreateModernInset(SettingsContent, 302, -119, 512, 289)
@@ -2235,40 +2235,40 @@ local function CreateMainFrame()
         end
 
         -- Update Top KPI Strip
-        kpiRam.value:SetText(snapshot.addonKB and ("|cffffd100" .. FmtSize(snapshot.addonKB) .. "|r") or "|cff888888Unavailable|r")
-        kpiRam.sub:SetText("Heap: " .. (snapshot.luaHeapKB and FmtSize(snapshot.luaHeapKB) or "—"))
+        kpiRam.value:SetText(snapshot.addonKB and ("|cffffd100" .. FmtSize(snapshot.addonKB) .. "|r") or ("|cff888888" .. MarketSync.L("DBG_UNAVAILABLE") .. "|r"))
+        kpiRam.sub:SetText(MarketSync.L("DBG_HEAP_FMT", snapshot.luaHeapKB and FmtSize(snapshot.luaHeapKB) or "—"))
 
         local activePackRows = (storage.dataPackActive or {}).count or 0
         if pack.loaded then
             local packRam = snapshot.dataPackAddonKB or pack.estimatedKB or 0
             local isConnected = activePackRows > 0 or pack.importedMarket ~= nil
-            kpiPack.value:SetText(isConnected and "|cff40cf78Connected|r" or "|cffffb14eLoaded|r")
+            kpiPack.value:SetText(isConnected and ("|cff40cf78" .. MarketSync.L("DBG_CONNECTED") .. "|r") or ("|cffffb14e" .. MarketSync.L("DBG_LOADED") .. "|r"))
             if activePackRows > 0 then
-                kpiPack.sub:SetText(string.format("+%s items · %s", fmtNum(activePackRows), FmtSize(packRam)))
+                kpiPack.sub:SetText(MarketSync.L("DBG_PACK_ITEMS_FMT", "+" .. fmtNum(activePackRows), FmtSize(packRam)))
             else
-                kpiPack.sub:SetText(string.format("%s items · %s", fmtNum(pack.totalRecords or 0), FmtSize(packRam)))
+                kpiPack.sub:SetText(MarketSync.L("DBG_PACK_ITEMS_FMT", fmtNum(pack.totalRecords or 0), FmtSize(packRam)))
             end
         else
-            kpiPack.value:SetText("|cff888888Not Loaded|r")
-            kpiPack.sub:SetText("Optional DataPack addon")
+            kpiPack.value:SetText("|cff888888" .. MarketSync.L("DBG_NOT_LOADED") .. "|r")
+            kpiPack.sub:SetText(MarketSync.L("DBG_OPTIONAL_PACK"))
         end
 
         kpiIndex.value:SetText(string.format("%s · ~%s", fmtNum(runtime.indexRows or 0), FmtSize(runtime.indexEstimatedKB or 0)))
         kpiIndex.sub:SetText(string.format("P:%d  G:%d  N:%d",
             index.personalResolved or 0, index.guildResolved or 0, index.neutralResolved or 0))
         local activeTheme = MarketSync.GetUITheme and MarketSync.GetUITheme() or "auto"
-        debugFooterStatus:SetText("UI: " .. (activeTheme == "legacy" and "Classic" or "Forever"))
+        debugFooterStatus:SetText(MarketSync.L("DBG_UI_LABEL", activeTheme == "legacy" and MarketSync.L("THEME_LEGACY") or MarketSync.L("THEME_FOREVER")))
 
-        local syncState = scan.active and "|cff40cf78Scanning|r"
-            or (sync.outbound and "|cffffaa00Sending|r")
-            or (sync.inbound and "|cff66ffccReceiving|r")
-            or "|cffccccccIdle|r"
+        local syncState = scan.active and ("|cff40cf78" .. MarketSync.L("DBG_STATE_SCANNING") .. "|r")
+            or (sync.outbound and ("|cffffaa00" .. MarketSync.L("DBG_STATE_SENDING") .. "|r"))
+            or (sync.inbound and ("|cff66ffcc" .. MarketSync.L("DBG_STATE_RECEIVING") .. "|r"))
+            or ("|cffcccccc" .. MarketSync.L("DBG_STATE_IDLE") .. "|r")
         kpiSync.value:SetText(syncState)
-        kpiSync.sub:SetText(string.format("%d peers · Queue %d", runtime.peers or 0, runtime.scanQueue or 0))
+        kpiSync.sub:SetText(MarketSync.L("DBG_PEERS_QUEUE", runtime.peers or 0, runtime.scanQueue or 0))
 
         -- Build Footprint Table Entries
         local entries = {
-            { header = "|cffffd100Client-Measured Add-On Memory|r" },
+            { header = "|cffffd100" .. MarketSync.L("DBG_HDR_MEMORY") .. "|r" },
             {
                 name = "MarketSync (Core)",
                 records = "Measured RAM",

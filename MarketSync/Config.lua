@@ -579,6 +579,73 @@ function MarketSync.ValidateItemInfoCacheAsync()
     Step()
 end
 
+local function SafeL(key, fallback, ...)
+    if MarketSync and MarketSync.L then
+        local text = MarketSync.L(key, ...)
+        if text ~= key then return text end
+    end
+    if select("#", ...) > 0 then
+        return string.format(fallback, ...)
+    end
+    return fallback
+end
+
+function MarketSync.FormatLargeNumber(n)
+    local num = math.floor(tonumber(n) or 0)
+    if type(BreakUpLargeNumbers) == "function" then
+        return BreakUpLargeNumbers(num)
+    end
+    return tostring(num)
+end
+
+function MarketSync.ResolveLiveOrCachedItem(itemID)
+    local id = tonumber(itemID)
+    if not id or id <= 0 then return nil end
+    local name, link, quality, ilvl, minLevel, itemType, itemSubType, stackCount, equipLoc, icon, sellPrice, classID, subClassID
+    if MarketSync.GetItemInfo then
+        name, link, quality, ilvl, minLevel, itemType, itemSubType, stackCount, equipLoc, icon, sellPrice, classID, subClassID = MarketSync.GetItemInfo(id)
+    elseif C_Item and C_Item.GetItemInfo then
+        name, link, quality, ilvl, minLevel, itemType, itemSubType, stackCount, equipLoc, icon, sellPrice, classID, subClassID = C_Item.GetItemInfo(id)
+    elseif GetItemInfo then
+        name, link, quality, ilvl, minLevel, itemType, itemSubType, stackCount, equipLoc, icon, sellPrice, classID, subClassID = GetItemInfo(id)
+    end
+    if name and name ~= "" then
+        if MarketSyncDB then
+            if type(MarketSyncDB.ItemInfoCache) ~= "table" then MarketSyncDB.ItemInfoCache = {} end
+            local entry = MarketSyncDB.ItemInfoCache[id] or {}
+            entry.n = name
+            if quality ~= nil then entry.r = quality end
+            if ilvl ~= nil then entry.i = ilvl end
+            if minLevel ~= nil then entry.m = minLevel end
+            if icon ~= nil then entry.ic = icon end
+            if classID ~= nil then entry.c = classID end
+            if subClassID ~= nil then entry.s = subClassID end
+            if sellPrice ~= nil then entry.sp = tonumber(sellPrice) or entry.sp end
+            MarketSyncDB.ItemInfoCache[id] = entry
+        end
+        return name, link, quality, icon, classID, subClassID, sellPrice
+    end
+    local cached = MarketSyncDB and type(MarketSyncDB.ItemInfoCache) == "table" and MarketSyncDB.ItemInfoCache[id]
+    if cached and cached.n then
+        return cached.n, nil, cached.r, cached.ic, cached.c, cached.s, cached.sp
+    end
+    return nil
+end
+
+function MarketSync.SyncItemInfoCacheLocale()
+    if not MarketSyncDB then return end
+    if type(MarketSyncDB.ItemInfoCache) ~= "table" then MarketSyncDB.ItemInfoCache = {} end
+    local currentLocale = (type(GetLocale) == "function" and GetLocale()) or "enUS"
+    if currentLocale == "enGB" then currentLocale = "enUS" end
+    local prevLocale = MarketSyncDB.ItemInfoCacheLocale
+    if (prevLocale ~= nil and prevLocale ~= currentLocale)
+        or (prevLocale == nil and next(MarketSyncDB.ItemInfoCache) ~= nil) then
+        MarketSyncDB.ItemInfoCache = {}
+        MarketSyncDB.ItemInfoCacheSchema = nil
+    end
+    MarketSyncDB.ItemInfoCacheLocale = currentLocale
+end
+
 function MarketSync.InitializeDB()
     if not MarketSyncDB then
         MarketSyncDB = {
@@ -656,9 +723,9 @@ function MarketSync.InitializeDB()
     -- Default to 180 days (6 months of weekly macro-history) if not set.
     if MarketSyncDB.PurgeCycleDays == nil then MarketSyncDB.PurgeCycleDays = 180 end
     if MarketSyncDB.RetentionVersion == nil then MarketSyncDB.RetentionVersion = 1 end
-    -- Persistent item info cache (global, not per-realm — item metadata is universal)
-    -- Stores name/icon/rarity/classID so items only need to be fetched from WoW server once
-    if type(MarketSyncDB.ItemInfoCache) ~= "table" then MarketSyncDB.ItemInfoCache = {} end
+    -- Persistent item info cache (global, not per-realm — item metadata is universal,
+    -- but invalidates automatically if the player switches WoW client language)
+    MarketSync.SyncItemInfoCacheLocale()
 
     if MarketSyncDB.AllowSyncInCombat == nil then MarketSyncDB.AllowSyncInCombat = true end
     if MarketSyncDB.AllowSyncInRaid == nil then MarketSyncDB.AllowSyncInRaid = false end
@@ -1674,7 +1741,7 @@ function MarketSync.FormatRealmTime(timestamp, formatStr)
 end
 
 function MarketSync.FormatRealmDateString(timestamp)
-    if not timestamp then return "Unknown" end
+    if not timestamp then return SafeL("LABEL_UNKNOWN", "Unknown") end
     
     local sHour, sMinute = GetGameTime()
     local lDate = date("*t")
@@ -1689,16 +1756,16 @@ function MarketSync.FormatRealmDateString(timestamp)
     local d2 = date("*t", adjustedNow)
     
     if d1.year == d2.year and d1.month == d2.month and d1.day == d2.day then
-        return date("Today at %H:%M RT", adjustedTime)
+        return SafeL("DATE_TODAY_RT", "Today at %s RT", date("%H:%M", adjustedTime))
     end
     
     local yesterday = adjustedNow - 86400
     local dy = date("*t", yesterday)
     if d1.year == dy.year and d1.month == dy.month and d1.day == dy.day then
-        return date("Yesterday at %H:%M RT", adjustedTime)
+        return SafeL("DATE_YESTERDAY_RT", "Yesterday at %s RT", date("%H:%M", adjustedTime))
     end
     
-    return date("%b %d at %H:%M RT", adjustedTime)
+    return SafeL("DATE_MONTH_DAY_RT", "%s at %s RT", date("%b %d", adjustedTime), date("%H:%M", adjustedTime))
 end
 
 function MarketSync.ParseItemIDFromDBKey(dbKey)
@@ -4051,7 +4118,7 @@ function MarketSync.ReviewMarketSyncData()
         elseif compiled then
             dataDate = tostring(compiled)
         elseif type(dataAddon.generatedAt) == "number" and dataAddon.generatedAt > 0 then
-            dataDate = "Built " .. date("%Y-%m-%d", dataAddon.generatedAt)
+            dataDate = SafeL("DBG_DATA_PACK_BUILT", "Built %s", date("%Y-%m-%d", dataAddon.generatedAt))
         end
 
         local directPrices = dataAddon.prices or dataAddon.Prices

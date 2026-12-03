@@ -77,7 +77,7 @@ local function AttachBuyAnalyticsButton(buyFrame, btnName)
     if not buyFrame or buyFrame[btnName] then return end
     local btn = CreateFrame("Button", btnName, buyFrame, "UIPanelButtonTemplate")
     btn:SetSize(110, 22)
-    btn:SetText("View Analytics")
+    btn:SetText(MarketSync.L("AH_VIEW_ANALYTICS"))
     -- Keep this action in the buy-frame navigation row. The old top-right
     -- anchor covered the commodity list's "Available" column header.
     if buyFrame.BackButton then
@@ -93,9 +93,9 @@ local function AttachBuyAnalyticsButton(buyFrame, btnName)
     end)
     if MarketSync.SetAccessibility then
         MarketSync.SetAccessibility(btn, {
-            name = "View Analytics",
+            name = MarketSync.L("AH_VIEW_ANALYTICS"),
             context = "Button",
-            description = "Open price history and analytics for this item",
+            description = MarketSync.L("AH_VIEW_ANALYTICS_DESC"),
         })
     end
     buyFrame[btnName] = btn
@@ -248,16 +248,16 @@ function AH.Attach()
     local libAHTab = LibStub and LibStub("LibAHTab-1-0", true)
     if libAHTab then
         if not libAHTab:DoesIDExist("MarketSyncScanner") then
-            libAHTab:CreateTab("MarketSyncScanner", panelScanner, "Scanner", "MarketSync Scanner")
+            libAHTab:CreateTab("MarketSyncScanner", panelScanner, MarketSync.L("AH_TAB_SCANNER"), MarketSync.L("AH_TAB_SCANNER_FULL"))
         end
         if not libAHTab:DoesIDExist("MarketSyncProcessing") then
-            libAHTab:CreateTab("MarketSyncProcessing", panelProcessing, "Processing", "MarketSync Processing")
+            libAHTab:CreateTab("MarketSyncProcessing", panelProcessing, MarketSync.L("TAB_PROCESSING"), MarketSync.L("AH_TAB_PROCESSING_FULL"))
         end
         if not libAHTab:DoesIDExist("MarketSyncAlerts") then
-            libAHTab:CreateTab("MarketSyncAlerts", panelAlerts, "Alerts", "MarketSync Alerts")
+            libAHTab:CreateTab("MarketSyncAlerts", panelAlerts, MarketSync.L("TAB_ALERTS"), MarketSync.L("AH_TAB_ALERTS_FULL"))
         end
         if not libAHTab:DoesIDExist("MarketSyncAnalytics") then
-            libAHTab:CreateTab("MarketSyncAnalytics", panelAnalytics, "Analytics", "MarketSync Analytics & Tracking")
+            libAHTab:CreateTab("MarketSyncAnalytics", panelAnalytics, MarketSync.L("TAB_ANALYTICS"), MarketSync.L("AH_TAB_ANALYTICS_FULL"))
         end
         AH.ScannerTab = libAHTab:GetButton("MarketSyncScanner")
         AH.ProcessingTab = libAHTab:GetButton("MarketSyncProcessing")
@@ -266,10 +266,10 @@ function AH.Attach()
 
         if MarketSync.SetAccessibility then
             local customTabs = {
-                { btn = AH.ScannerTab, name = "Scanner", desc = "MarketSync Auction House scanner panel" },
-                { btn = AH.ProcessingTab, name = "Processing", desc = "MarketSync crafting and disenchanting profitability panel" },
-                { btn = AH.AlertsTab, name = "Alerts", desc = "MarketSync market deal alerts and notification panel" },
-                { btn = AH.AnalyticsTab, name = "Analytics", desc = "MarketSync price history and item tracking analytics" },
+                { btn = AH.ScannerTab, name = MarketSync.L("AH_TAB_SCANNER"), desc = MarketSync.L("AH_TAB_SCANNER_FULL") },
+                { btn = AH.ProcessingTab, name = MarketSync.L("TAB_PROCESSING"), desc = MarketSync.L("AH_TAB_PROCESSING_FULL") },
+                { btn = AH.AlertsTab, name = MarketSync.L("TAB_ALERTS"), desc = MarketSync.L("AH_TAB_ALERTS_FULL") },
+                { btn = AH.AnalyticsTab, name = MarketSync.L("TAB_ANALYTICS"), desc = MarketSync.L("AH_TAB_ANALYTICS_FULL") },
             }
             local baseCount = (frame.Tabs and #frame.Tabs or 0)
             local totalAH = baseCount + #customTabs

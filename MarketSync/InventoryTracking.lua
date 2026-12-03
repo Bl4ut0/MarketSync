@@ -2,6 +2,19 @@
 local T = { bankOpen = false, mailOpen = false }
 MarketSync.InventoryTracking = T
 
+local WARBAND_OWNER = "Warband-Account"
+
+local function SafeL(key, fallback, ...)
+    if MarketSync and MarketSync.L then
+        local text = MarketSync.L(key, ...)
+        if text ~= key then return text end
+    end
+    if select("#", ...) > 0 then
+        return string.format(fallback, ...)
+    end
+    return fallback
+end
+
 function T.IsEnabled()
     return MarketSyncDB and MarketSyncDB.ShowItemsOnOtherCharacters ~= false
 end
@@ -175,7 +188,7 @@ function T.Holdings(itemID)
 end
 
 local function Save(storage, items, options)
-    local owner = TrackingOwner()
+    local owner = (options and options.owner) or TrackingOwner()
     if not owner then return end
     if not ProviderActive() then
         local characters = Characters()
@@ -225,16 +238,28 @@ function T.CaptureBank()
     if not T.IsEnabled() or not T.bankOpen then return end
     local slots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
     if not slots then return end
+    local function CaptureBankType(bankType, storageKey, ownerOverride)
+        if not (C_Bank and C_Bank.FetchPurchasedBankTabIDs and bankType) then return false end
+        if C_Bank.CanViewBank and not C_Bank.CanViewBank(bankType) then return false end
+        local items, complete = {}, true
+        for _, bag in ipairs(C_Bank.FetchPurchasedBankTabIDs(bankType) or {}) do
+            local contents = BagItems(bag, bag)
+            if not contents or (slots(bag) or 0) == 0 then complete = false end
+            for _, item in pairs(contents or {}) do Add(items, item.link or item.itemID, item.qty) end
+        end
+        if complete then
+            Save(storageKey, items, ownerOverride and { owner = ownerOverride } or nil)
+        end
+        return true
+    end
     if (slots(-1) or 0) <= 0 then
-        if C_Bank and C_Bank.FetchPurchasedBankTabIDs and Enum and Enum.BankType and Enum.BankType.Character then
-            if C_Bank.CanViewBank and not C_Bank.CanViewBank(Enum.BankType.Character) then return end
-            local items, complete = {}, true
-            for _, bag in ipairs(C_Bank.FetchPurchasedBankTabIDs(Enum.BankType.Character) or {}) do
-                local contents = BagItems(bag, bag)
-                if not contents or (slots(bag) or 0) == 0 then complete = false end
-                for _, item in pairs(contents or {}) do Add(items, item.link or item.itemID, item.qty) end
+        if Enum and Enum.BankType then
+            if Enum.BankType.Character then
+                CaptureBankType(Enum.BankType.Character, "bank")
             end
-            if complete then Save("bank", items) end
+            if Enum.BankType.Account then
+                CaptureBankType(Enum.BankType.Account, "warband bank", WARBAND_OWNER)
+            end
         end
         return
     end
@@ -246,6 +271,9 @@ function T.CaptureBank()
     if REAGENTBANK_CONTAINER then
         local reagents = BagItems(REAGENTBANK_CONTAINER, REAGENTBANK_CONTAINER)
         if reagents then Save("reagent bank", reagents) end
+    end
+    if Enum and Enum.BankType and Enum.BankType.Account then
+        CaptureBankType(Enum.BankType.Account, "warband bank", WARBAND_OWNER)
     end
 end
 
@@ -265,6 +293,9 @@ function T.CaptureMail()
 end
 
 local function CharacterLabel(owner)
+    if owner == WARBAND_OWNER then
+        return "  |cff00ccff" .. SafeL("INV_WARBAND", "Warband") .. "|r"
+    end
     local saved = MarketSyncDB.InventoryCharacterInfo and MarketSyncDB.InventoryCharacterInfo[owner]
     local char, realm = owner:match("^([^%-]+)%-(.*)$")
     local myRealm = GetRealmName and GetRealmName()
@@ -284,12 +315,22 @@ local function CountLabel(label, quantity)
     return "|cff78baff" .. label .. "|r |cffffffff" .. (BreakUpLargeNumbers or tostring)(quantity) .. "|r"
 end
 
-local storageLabels = {
-    { "bags", "Bags" }, { "bank", "Bank" }, { "reagent bank", "Reagents" },
-    { "mail", "Mail" }, { "equipped", "Equipped" },
+local storageKeys = {
+    { "bags", "INV_BAGS", "Bags" },
+    { "bank", "INV_BANK", "Bank" },
+    { "reagent bank", "INV_REAGENTS", "Reagents" },
+    { "warband bank", "INV_WARBAND", "Warband" },
+    { "mail", "INV_MAIL", "Mail" },
+    { "equipped", "INV_EQUIPPED", "Equipped" },
 }
-local labelsByStorage = {}
-for _, location in ipairs(storageLabels) do labelsByStorage[location[1]] = location[2] end
+local function StorageLabel(storage)
+    for _, location in ipairs(storageKeys) do
+        if location[1] == storage then
+            return SafeL(location[2], location[3])
+        end
+    end
+    return storage
+end
 local function SafeAddLine(tip, text, r, g, b)
     if tip and tip.AddLine then tip:AddLine(text, r, g, b) end
 end
@@ -351,28 +392,29 @@ local function Tooltip(tooltip, data)
     local hasHiddenDetails = false
 
     if totalStock > 0 then
+        local totalWord = SafeL("INV_TOTAL", "Total")
         if not isShift then
-            SafeAddDoubleLine(tooltip, "|cffffd700Inventory|r", CountLabel("Total", totalStock))
+            SafeAddDoubleLine(tooltip, "|cffffd700" .. SafeL("INV_HEADER", "Inventory") .. "|r", CountLabel(totalWord, totalStock))
             for _, owner in ipairs(owners) do
                 local entry = byOwner[owner]
                 local parts = {}
-                for _, location in ipairs(storageLabels) do
+                for _, location in ipairs(storageKeys) do
                     local qty = entry.storages[location[1]]
-                    if qty and qty > 0 then parts[#parts + 1] = CountLabel(location[2], qty) end
+                    if qty and qty > 0 then parts[#parts + 1] = CountLabel(SafeL(location[2], location[3]), qty) end
                 end
                 SafeAddDoubleLine(tooltip, CharacterLabel(owner), table.concat(parts, "  "))
             end
             hasHiddenDetails = true
             addedLines = true
         else
-            SafeAddDoubleLine(tooltip, "|cffffd700Inventory Details|r", CountLabel("Total", totalStock))
+            SafeAddDoubleLine(tooltip, "|cffffd700" .. SafeL("INV_DETAILS_HEADER", "Inventory Details") .. "|r", CountLabel(totalWord, totalStock))
             for _, h in ipairs(holdings) do
                 local age = math.max(0, time() - h.at)
                 local ageMins = math.floor(age / 60)
                 local ageStr = ageMins < 60 and (ageMins .. "m ago") or (math.floor(ageMins / 60) .. "h ago")
-                local warn = h.complete and "" or " · partial"
+                local warn = h.complete and "" or (" · " .. SafeL("INV_PARTIAL", "partial"))
                 SafeAddDoubleLine(tooltip, CharacterLabel(h.owner),
-                    string.format("%s |cff888888[%s%s]|r", CountLabel(labelsByStorage[h.storage] or h.storage, h.qty), ageStr, warn))
+                    string.format("%s |cff888888[%s%s]|r", CountLabel(StorageLabel(h.storage), h.qty), ageStr, warn))
             end
             addedLines = true
         end
@@ -388,7 +430,7 @@ local function Tooltip(tooltip, data)
     if not isShift and (hasHiddenDetails or (MarketSync.HasExtraTooltipDetails and MarketSync.HasExtraTooltipDetails(id, link))) then
         local modName = MarketSyncDB and MarketSyncDB.TooltipModifier or "SHIFT"
         local hintKey = (modName == "CTRL" and "Ctrl") or (modName == "ALT" and "Alt") or "Shift"
-        SafeAddLine(tooltip, string.format("|cff777777<Hold %s for full details>|r", hintKey))
+        SafeAddLine(tooltip, "|cff777777" .. SafeL("INV_HOLD_FOR_DETAILS", "<Hold %s for full details>", hintKey) .. "|r")
         addedLines = true
     end
 

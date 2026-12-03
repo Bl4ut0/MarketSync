@@ -214,12 +214,143 @@ function testSettingsAndPopupsUseSavedLanguage() {
   `, 'saved_language_settings');
 }
 
+function testItemInfoCacheLocaleInvalidationAndLiveLookup() {
+  const sim = createAddonSim({ flavor: 'forever', interface: 16001 });
+  sim.loadToc(path.join(ADDON_DIR, 'MarketSync.toc'));
+  sim.run(`
+    GetLocale = function() return "enUS" end
+    MarketSyncDB = {
+      ItemInfoCacheLocale = "enUS",
+      ItemInfoCache = { [2589] = { n = "Linen Cloth", r = 1, i = 5, m = 0, ic = 132889, c = 7, s = 5 } },
+    }
+    MarketSync.InitializeDB()
+    assert(MarketSyncDB.ItemInfoCache[2589] and MarketSyncDB.ItemInfoCache[2589].n == "Linen Cloth",
+      "Matching client locale should keep ItemInfoCache")
+
+    GetLocale = function() return "frFR" end
+    MarketSync.InitializeDB()
+    assert(MarketSyncDB.ItemInfoCacheLocale == "frFR", "Expected ItemInfoCacheLocale to update to frFR")
+    assert(next(MarketSyncDB.ItemInfoCache) == nil, "Changing client locale must invalidate stale ItemInfoCache")
+
+    MarketSyncDB.ItemInfoCache[647] = { n = "Old Stale Name", r = 4, i = 57, m = 52, ic = 135327, c = 2, s = 8 }
+    MarketSync.GetItemInfo = function(id)
+      if id == 647 then
+        return "Destinée", "|cff9d9d9d|Hitem:647:::::::::::::|h[Destinée]|h|r", 4, 57, 52, nil, nil, nil, nil, 135327, 1000, 2, 8
+      end
+      return nil
+    end
+    local liveName = MarketSync.ResolveLiveOrCachedItem(647)
+    assert(liveName == "Destinée", "Live GetItemInfo should override stale ItemInfoCache name")
+    assert(MarketSyncDB.ItemInfoCache[647].n == "Destinée", "Cache entry should refresh to live localized name")
+  `, 'item_info_cache_locale_invalidation');
+}
+
+function testBrowseNumericIdAndUtf8CaseFolding() {
+  const sim = createAddonSim({ flavor: 'forever', interface: 16001 });
+  sim.loadToc(path.join(ADDON_DIR, 'MarketSync.toc'));
+  sim.run(`
+    GetLocale = function() return "frFR" end
+    GetGameTime = function() return 12, 0 end
+    MarketSync.InitializeDB()
+    MarketSync.GetItemInfo = function(id)
+      if id == 647 then
+        return "Épée du destin", "|cffa335ee|Hitem:647:::::::::::::|h[Épée du destin]|h|r", 4, 57, 52, nil, nil, nil, nil, 135327, 1000, 2, 8
+      elseif id == 2589 then
+        return "Tissu de lin", "|cffffffff|Hitem:2589:::::::::::::|h[Tissu de lin]|h|r", 1, 5, 0, nil, nil, nil, nil, 132889, 13, 7, 5
+      end
+      return nil
+    end
+    local realmDB = MarketSync.GetRealmDB()
+    realmDB.PersonalData = {
+      ["647"] = { m = 50000, d = MarketSync.GetCurrentScanDay(), observedAt = time() },
+      ["2589"] = { m = 150, d = MarketSync.GetCurrentScanDay(), observedAt = time() },
+    }
+    MarketSyncDB.LowRamMode = false
+
+    local host = CreateFrame("Frame", nil, UIParent)
+    local panel = MarketSync.CreateBrowsePanel(host, "personal")
+    local indexBuilt = false
+    MarketSync.BuildSearchIndex(function() indexBuilt = true end)
+    A_Admin.AdvanceTime(0.5)
+    assert(indexBuilt, "Expected BuildSearchIndex ticker to finish")
+
+    panel.searchBox:SetText("épée")
+    panel:RunSearch()
+    assert(#panel.currentResults == 1 and panel.currentResults[1].itemID == 647,
+      "Lowercase UTF-8 accent search must match uppercase UTF-8 Épée, got " .. #panel.currentResults)
+
+    panel.searchBox:SetText("#2589")
+    panel:RunSearch()
+    assert(#panel.currentResults == 1 and panel.currentResults[1].itemID == 2589,
+      "Numeric #ID search must match itemID 2589")
+
+    panel.searchBox:SetText("item:647")
+    panel:RunSearch()
+    assert(#panel.currentResults == 1 and panel.currentResults[1].itemID == 647,
+      "Item link pattern item:647 must match itemID 647")
+  `, 'browse_utf8_and_numeric_search');
+}
+
+function testWarbandBankCapture() {
+  const sim = createAddonSim({ flavor: 'retail', interface: 120000 });
+  for (const file of ['Config.lua', 'Locales/Locale.lua', 'Locales/frFR.lua', 'Locales/enUS.lua', 'InventoryTracking.lua']) {
+    sim.loadLuaFile(path.join(ADDON_DIR, file));
+  }
+  sim.run(`
+    GetLocale = function() return "frFR" end
+    MarketSyncDB = {}
+    MarketSync.InitializeDB()
+    Enum = Enum or {}
+    Enum.BankType = { Character = 0, Account = 2 }
+    C_Container = {
+      GetContainerNumSlots = function(bag)
+        if bag == -1 then return 0 end
+        if bag == 100 or bag == 200 then return 1 end
+        return 0
+      end,
+      GetContainerItemInfo = function(bag, slot)
+        if bag == 100 and slot == 1 then
+          return { itemID = 2589, stackCount = 20, hyperlink = "|Hitem:2589|h[Tissu de lin]|h" }
+        elseif bag == 200 and slot == 1 then
+          return { itemID = 2589, stackCount = 50, hyperlink = "|Hitem:2589|h[Tissu de lin]|h" }
+        end
+        return nil
+      end,
+    }
+    C_Bank = {
+      CanViewBank = function() return true end,
+      FetchPurchasedBankTabIDs = function(bankType)
+        if bankType == Enum.BankType.Character then return { 100 } end
+        if bankType == Enum.BankType.Account then return { 200 } end
+        return {}
+      end,
+    }
+    local T = MarketSync.InventoryTracking
+    T.bankOpen = true
+    T.CaptureBank()
+    local holdings = T.Holdings(2589)
+    local total = 0
+    local foundWarband = false
+    for _, h in ipairs(holdings) do
+      total = total + h.qty
+      if h.storage == "warband bank" and h.owner == "Warband-Account" then
+        foundWarband = true
+      end
+    end
+    assert(foundWarband, "Expected Warband Bank holdings under Warband-Account")
+    assert(total == 70, "Expected Character Bank (20) + Warband Bank (50) = 70, got " .. total)
+  `, 'warband_bank_capture');
+}
+
 const tests = [
   ['every locale defines every English key', testEveryLocaleHasEveryEnglishKey],
   ['language list matches files and TOC', testLanguageListMatchesFilesAndToc],
   ['lookup follows preference and client locale', testLookupFollowsPreferenceAndClient],
   ['SetPreference stores a code or auto', testSetPreferenceStoresCodeOrAuto],
   ['settings and popups use the saved language', testSettingsAndPopupsUseSavedLanguage],
+  ['ItemInfoCache invalidates on client locale change and prefers live GetItemInfo', testItemInfoCacheLocaleInvalidationAndLiveLookup],
+  ['Browse supports numeric item IDs and UTF-8 case folding', testBrowseNumericIdAndUtf8CaseFolding],
+  ['InventoryTracking captures Retail Warband Bank separately', testWarbandBankCapture],
 ];
 
 let failures = 0;

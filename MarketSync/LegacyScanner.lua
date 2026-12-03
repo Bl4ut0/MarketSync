@@ -308,10 +308,15 @@ local function NextTarget()
     S.Pending = table.remove(S.Queue, 1)
     S.Progress.current = S.Progress.total - #S.Queue
     local key = S.Pending
-    local cached = MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[key.itemID]
-    local name = key.name or (cached and cached.n)
-    if not name and MarketSync.GetItemInfo then name = MarketSync.GetItemInfo(key.itemID) end
-    if not name and GetItemInfo then name = GetItemInfo(key.itemID) end
+    local name = key.name
+    if not name and MarketSync.ResolveLiveOrCachedItem then
+        name = MarketSync.ResolveLiveOrCachedItem(key.itemID)
+    else
+        if not name and MarketSync.GetItemInfo then name = MarketSync.GetItemInfo(key.itemID) end
+        if not name and GetItemInfo then name = GetItemInfo(key.itemID) end
+        local cached = MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[key.itemID]
+        if not name and cached then name = cached.n end
+    end
     if not name then
         S.Status = "Item name unavailable for #" .. tostring(key.itemID)
         Notify()
@@ -489,10 +494,15 @@ local MULTI_RETRIES = 1
 
 local function MultiItemName(entry)
     if entry.name then return entry.name end
-    local cached = MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[entry.itemID]
-    local name = cached and cached.n
-    if not name and MarketSync.GetItemInfo then name = MarketSync.GetItemInfo(entry.itemID) end
-    if not name and GetItemInfo then name = GetItemInfo(entry.itemID) end
+    local name
+    if MarketSync.ResolveLiveOrCachedItem then
+        name = MarketSync.ResolveLiveOrCachedItem(entry.itemID)
+    else
+        if MarketSync.GetItemInfo then name = MarketSync.GetItemInfo(entry.itemID) end
+        if not name and GetItemInfo then name = GetItemInfo(entry.itemID) end
+        local cached = MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[entry.itemID]
+        if not name and cached then name = cached.n end
+    end
     if type(name) == "string" and name ~= "" then entry.name = name end
     return entry.name
 end
