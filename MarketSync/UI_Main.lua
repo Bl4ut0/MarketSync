@@ -520,7 +520,7 @@ local function CreateMainFrame()
     -- ================================================================
     -- BOTTOM TABS
     -- ================================================================
-    local tabNames = {"Main", "Neutral AH", "Analytics", "Processing", "Alerts", "Debugging"}
+    local tabNames = {MarketSync.L("TAB_MAIN"), MarketSync.L("TAB_NEUTRAL"), MarketSync.L("TAB_ANALYTICS"), MarketSync.L("TAB_PROCESSING"), MarketSync.L("TAB_ALERTS"), MarketSync.L("TAB_DEBUG")}
     local tabs = {}
     local contentFrames = {}
     MainFrame.contentFrames = contentFrames
@@ -604,12 +604,12 @@ local function CreateMainFrame()
         end
 
         local titles = {
-            "Main",
-            "Neutral AH",
-            "Analytics",
-            "Processing",
-            "Alerts",
-            "Debugging"
+            MarketSync.L("TAB_MAIN"),
+            MarketSync.L("TAB_NEUTRAL"),
+            MarketSync.L("TAB_ANALYTICS"),
+            MarketSync.L("TAB_PROCESSING"),
+            MarketSync.L("TAB_ALERTS"),
+            MarketSync.L("TAB_DEBUG")
         }
         
         local tooltips = {
@@ -1041,6 +1041,16 @@ local function CreateMainFrame()
         if MarketSyncDB then self:SetChecked(MarketSyncDB.LowRamKeepMain == true) end
     end)
 
+    local chkKeepGuild = CreateCheckbox(boxMemory, chkKeepMain, "BOTTOMLEFT",
+        "Keep Guild index loaded", "In Low RAM mode, keep the Guild page's search index loaded so it opens instantly. Guild sync does not need this: it always reads your saved guild data directly.")
+    chkKeepGuild:SetScript("OnClick", function(self)
+        MarketSyncDB.LowRamKeepGuild = self:GetChecked() and true or false
+        if MarketSyncDB.LowRamKeepGuild and MarketSync.LoadGuildCache then MarketSync.LoadGuildCache() end
+    end)
+    chkKeepGuild:SetScript("OnShow", function(self)
+        if MarketSyncDB then self:SetChecked(MarketSyncDB.LowRamKeepGuild == true) end
+    end)
+
     chkCache = CreateCheckbox(boxMemory, chkLowRam, "BOTTOMLEFT",
         "Pre-Build on Startup", "Pre-load and index item data shortly after login (disabled by default in Low RAM mode).")
     chkCache:SetScript("OnClick", function(self)
@@ -1061,12 +1071,14 @@ local function CreateMainFrame()
         if isLowRam then
             if chkCache then chkCache:Hide() end
             chkKeepMain:Show()
+            chkKeepGuild:Show()
             if speedHeader then
                 speedHeader:ClearAllPoints()
-                speedHeader:SetPoint("TOPLEFT", chkKeepMain, "BOTTOMLEFT", 4, -10)
+                speedHeader:SetPoint("TOPLEFT", chkKeepGuild, "BOTTOMLEFT", 4, -10)
             end
         else
             chkKeepMain:Hide()
+            chkKeepGuild:Hide()
             if chkCache then chkCache:Show() end
             if speedHeader then
                 speedHeader:ClearAllPoints()
@@ -1128,7 +1140,7 @@ local function CreateMainFrame()
     AttachTooltip(speedSlider, "Controls background indexing yield rate and batch size when building search caches or resolving item data.")
 
     local themeHeader = boxMemory:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    themeHeader:SetPoint("TOPLEFT", boxMemory, "TOPLEFT", 12, -220)
+    themeHeader:SetPoint("TOPLEFT", boxMemory, "TOPLEFT", 12, -206)
     themeHeader:SetText("Window Theme")
     local themeDropdown = MarketSync.CreateDropdownButton(boxMemory, "MarketSyncMainThemeMenu", 150, 22, function(_, level)
         for _, theme in ipairs({{"auto", "Auto (game version)"}, {"forever", "Forever"}, {"legacy", "Legacy"}}) do
@@ -1148,6 +1160,34 @@ local function CreateMainFrame()
         self:SetLabel(preference == "auto" and "Auto (" .. (MarketSync.GetUITheme() == "legacy" and "Legacy" or "Forever") .. ")"
             or (preference == "legacy" and "Legacy" or "Forever"))
     end)
+
+    -- History kept: how much price history stays in saved data (retention).
+    local historyHeader = boxMemory:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    historyHeader:SetPoint("TOPLEFT", themeDropdown, "BOTTOMLEFT", 0, -8)
+    historyHeader:SetText("History Kept")
+    local function HistoryLabel()
+        local preset = MarketSync.HISTORY_PRESETS and MarketSync.HISTORY_PRESETS[MarketSync.GetHistoryKept and MarketSync.GetHistoryKept() or "full"]
+        return preset and preset.label or "Full"
+    end
+    local historyDropdown
+    historyDropdown = MarketSync.CreateDropdownButton(boxMemory, "MarketSyncMainHistoryKeptMenu", 150, 22, function(_, level)
+        for _, key in ipairs(MarketSync.HISTORY_PRESET_ORDER or {}) do
+            local preset = MarketSync.HISTORY_PRESETS[key]
+            local info = UIDropDownMenu_CreateInfo()
+            info.text, info.value = preset.label, key
+            info.tooltipTitle, info.tooltipText, info.tooltipOnButton = preset.label, preset.desc, true
+            info.checked = MarketSync.GetHistoryKept() == key
+            info.func = function(button)
+                if CloseDropDownMenus then CloseDropDownMenus() end
+                MarketSync.SetHistoryKept(key)
+                if historyDropdown then historyDropdown:SetLabel(preset.label) end
+            end
+            UIDropDownMenu_AddButton(info, level)
+        end
+    end)
+    historyDropdown:SetPoint("TOPLEFT", historyHeader, "BOTTOMLEFT", 0, -4)
+    historyDropdown:SetScript("OnShow", function(self) self:SetLabel(HistoryLabel()) end)
+    AttachTooltip(historyDropdown, "How much price history MarketSync keeps in your saved data. Light keeps the least; Full keeps the most. Older history is always available on the website.")
 
     local ramText = boxMemory:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     ramText:SetPoint("BOTTOMLEFT", boxMemory, "BOTTOMLEFT", 10, 8)

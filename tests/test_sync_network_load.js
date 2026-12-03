@@ -123,6 +123,12 @@ test('Swarm monitor refresh does not invent a duplicate local-name peer', () => 
 function createLuaEnv(extraSetup) {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
 
   const mock = `
     time = function() return 1773780000 end

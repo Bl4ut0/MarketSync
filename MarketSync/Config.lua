@@ -2306,6 +2306,7 @@ function MarketSync.GetDataPackMarketContext(opts)
         realm = ruleset
         realmSlug = ruleset and string.lower(tostring(ruleset)) or nil
         if ruleset and ruleset ~= "" and (targetFaction == "Alliance" or targetFaction == "Horde" or targetFaction == "Neutral") then
+            if region then AppendUnique(partitionKeys, seenKeys, region .. "_" .. ruleset .. "@" .. targetFaction) end
             AppendUnique(partitionKeys, seenKeys, ruleset .. "@" .. targetFaction)
             local addonFaction = (homeFaction == "Alliance" or homeFaction == "Horde") and homeFaction or targetFaction
             if region then
@@ -2326,6 +2327,7 @@ function MarketSync.GetDataPackMarketContext(opts)
         targetFaction = "Commodities"
         homeFaction = "Commodities"
         if region then
+            AppendUnique(partitionKeys, seenKeys, region .. "_region@Commodities")
             AppendUnique(partitionKeys, seenKeys, region .. "@Commodities")
             AppendUnique(candidateAddons, seenAddons, "MarketSyncData_Retail_" .. region)
             AppendUnique(candidateAddons, seenAddons, "MarketSyncData_Retail_" .. string.upper(region))
@@ -2335,7 +2337,7 @@ function MarketSync.GetDataPackMarketContext(opts)
         marketLabel = (region and (string.upper(region) .. " ") or "") .. "region / Commodities"
     elseif flavor == "classic" then
         realm = opts.realm or GetAuctionRealmName()
-        realmSlug = realm and string.lower(tostring(realm)):gsub("[%s%-_']+", "") or nil
+        realmSlug = realm and string.lower(tostring(realm)):gsub("[^%w]+", "") or nil
         targetFaction = "CrossFaction"
         homeFaction = "CrossFaction"
         if realmSlug and realmSlug ~= "" then
@@ -2355,7 +2357,7 @@ function MarketSync.GetDataPackMarketContext(opts)
         AppendUnique(candidateAddons, seenAddons, "MarketSyncData_Classic")
     else
         realm = opts.realm or GetAuctionRealmName()
-        realmSlug = realm and string.lower(tostring(realm)):gsub("[%s%-_']+", "") or nil
+        realmSlug = realm and string.lower(tostring(realm)):gsub("[^%w]+", "") or nil
         local prefix = (flavor == "anniversary") and "MarketSyncData_Anniversary_" or "MarketSyncData_ClassicEra_"
         if realmSlug and realmSlug ~= "" and (targetFaction == "Alliance" or targetFaction == "Horde" or targetFaction == "Neutral") then
             local addonFaction = (homeFaction == "Alliance" or homeFaction == "Horde") and homeFaction or targetFaction
@@ -2595,11 +2597,27 @@ function MarketSync.ImportDataPackRows()
     return imported
 end
 
--- Asks before loading the Data Pack. The core add-on's X-PackDate says which
--- pack is available, and the prompt tells the user to /reload to free memory.
-function MarketSync.ConfirmDataPackLoad(onAccept)
+-- Pack metadata (X-PackDate, X-PackTime, X-PackLastSlot) for this character's
+-- market. Each pack is its own addon (MarketSyncData_Forever_<ruleset>_<faction>)
+-- with no separate core addon, so the market's own pack is read first; the
+-- single-file MarketSyncData build of other game versions is the fallback.
+function MarketSync.GetDataPackMetadata(field)
     local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
-    local packDate = getMeta and getMeta("MarketSyncData", "X-PackDate") or "unknown date"
+    if type(getMeta) ~= "function" then return nil end
+    local ctx = MarketSync.GetDataPackMarketContext and MarketSync.GetDataPackMarketContext()
+    for _, name in ipairs(ctx and ctx.candidateAddons or {}) do
+        local ok, value = pcall(getMeta, name, field)
+        if ok and value ~= nil and value ~= "" then return value, name end
+    end
+    local ok, value = pcall(getMeta, "MarketSyncData", field)
+    if ok and value ~= nil and value ~= "" then return value, "MarketSyncData" end
+    return nil
+end
+
+-- Asks before loading the Data Pack. The pack's X-PackDate says which build is
+-- available, and the prompt tells the user to /reload to free memory.
+function MarketSync.ConfirmDataPackLoad(onAccept)
+    local packDate = MarketSync.GetDataPackMetadata("X-PackDate") or "unknown date"
     StaticPopupDialogs["MARKETSYNC_CONFIRM_DATAPACK_LOAD"] = {
         text = "Load the MarketSync Data Pack (%s) into memory? It uses a large amount of memory. Type /reload when you finish to free it.",
         button1 = "Load",
@@ -2623,8 +2641,8 @@ function MarketSync.CheckDataPackOnStartup()
     -- this client. That is either our own last full scan (FullScanTime) or the
     -- guild sync's freshest full data (SwarmTSF), whichever is newer. Partial
     -- scans don't update the blocks, so they don't count.
-    local packTime = tonumber(getMeta("MarketSyncData", "X-PackLastSlot"))
-        or tonumber(getMeta("MarketSyncData", "X-PackTime"))
+    local packTime = tonumber((MarketSync.GetDataPackMetadata("X-PackLastSlot")))
+        or tonumber((MarketSync.GetDataPackMetadata("X-PackTime")))
     if not packTime or packTime <= 0 then return end
     local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
     local localTime = math.max(
@@ -2634,7 +2652,7 @@ function MarketSync.CheckDataPackOnStartup()
     if MarketSyncDB and MarketSyncDB.DataPackPromptedTime == packTime then return end
     if MarketSyncDB then MarketSyncDB.DataPackPromptedTime = packTime end
 
-    local packDate = getMeta("MarketSyncData", "X-PackDate") or "unknown date"
+    local packDate = MarketSync.GetDataPackMetadata("X-PackDate") or "unknown date"
     StaticPopupDialogs["MARKETSYNC_DATAPACK_NEWER"] = {
         text = "A MarketSync Data Pack with newer scan data (%s) was found. Press OK to import it, then /reload when you finish to free memory.",
         button1 = OKAY or "OK",

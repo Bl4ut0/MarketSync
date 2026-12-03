@@ -167,4 +167,20 @@ test('Guild page shows your scan when it is newer, otherwise the guild data', `
   assert(MarketSync.GetGuildViewRow("5003") == nil, "Data Pack rows never show on the Guild page")
 `);
 
+test('Analytics history source is one clickable dropdown above the banner', `
+  local host = CreateFrame("Frame", "TestAnalyticsHost", UIParent)
+  local panel = MarketSync.CreateAnalyticsPanel(host)
+  local dropdown = panel.sourceDropdown
+  assert(dropdown, "there is one source dropdown")
+  local banner = dropdown:GetParent()
+  assert(banner and banner ~= panel and panel.name and panel.name:GetParent() == banner, "its parent is the banner, which takes mouse clicks")
+  assert(dropdown:GetFrameLevel() > banner:GetFrameLevel(), "the dropdown sits above the banner, so clicks reach it")
+  MarketSyncDB.AnalyticsSource = nil
+  panel.ChooseHistorySource("neutral")
+  assert(panel.historySource == "neutral" and MarketSyncDB.AnalyticsSource == "neutral", "choosing a source switches the graph")
+  assert(tostring(dropdown:GetText()):find("Neutral AH", 1, true), "the button shows only the current source")
+  panel.ChooseHistorySource("local")
+  assert(tostring(dropdown:GetText()):find("Local + Sync", 1, true))
+`);
+
 console.log(`All ${passed} history kept and view online tests passed.`);

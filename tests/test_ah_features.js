@@ -21,6 +21,13 @@ test('Escape registration reliably registers UISpecialFrames without capturing k
   const chunk = source.slice(start, end);
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
   const script = `
     MarketSync = {}
     UISpecialFrames = {}
@@ -65,6 +72,13 @@ function test(name, fn) {
 test('Sidecar.ScanBagsForSelling groups by bag container', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mock = `
     time = function() return 1773780000 end
@@ -118,6 +132,13 @@ test('Sidecar.ScanBagsForSelling groups by bag container', () => {
 test('Scanner cooldown remaining and multi-list scanning', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mock = `
     time = function() return 1773780000 end
@@ -171,6 +192,13 @@ test('Scanner cooldown remaining and multi-list scanning', () => {
 test('Tooltip hook handles focus button with FontString count table safely', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const testScript = `
     MarketSync = MarketSync or {}
@@ -260,6 +288,13 @@ test('Tooltip hook handles focus button with FontString count table safely', () 
 test('Favorites.AddToList resolves item names and item links', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mock = `
     MarketSync = {}
@@ -304,6 +339,13 @@ test('Favorites.AddToList resolves item names and item links', () => {
 test('Scanner parses table itemKey in ITEM_SEARCH_RESULTS_UPDATED and commodity number in COMMODITY_SEARCH_RESULTS_UPDATED', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mock = `
     time = function() return 1773780000 end
@@ -394,6 +436,13 @@ test('Scanner parses table itemKey in ITEM_SEARCH_RESULTS_UPDATED and commodity 
 test('Modern Dialog Helpers and Task Manager / Rate Monitor update logic', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mock = `
     UIParent = {}
@@ -546,6 +595,13 @@ test('Modern Dialog Helpers and Task Manager / Rate Monitor update logic', () =>
 test('FormatColoredItemName handles quality colors cleanly without duplicate |c prefixes', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const testScript = `
     MarketSync = MarketSync or {}
@@ -603,6 +659,13 @@ test('FormatColoredItemName handles quality colors cleanly without duplicate |c 
 test('AuctionHouse.lua registers 4 embedded tabs including Analytics', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const setupMock = `
     MarketSync = MarketSync or {}
@@ -759,6 +822,13 @@ test('AuctionHouse.lua registers 4 embedded tabs including Analytics', () => {
 test('Analytics and Processing history decoupling from Auctionator', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mock = `
     time = function() return 1789756200 end -- Sep 18, 2026
@@ -839,6 +909,13 @@ test('Analytics and Processing history decoupling from Auctionator', () => {
 test('Accessibility helpers and narrator protocol support', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
   const mockEnv = `
     C_ChatInfo = { RegisterAddonMessagePrefix = function() end }
     time = function() return 1773780000 end
@@ -920,6 +997,13 @@ test('Tiered retention downsampler, compact records, and analytics clarity', () 
   // 2. Lua environment testing for compaction and downsampling
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mockEnv = `
     C_ChatInfo = { RegisterAddonMessagePrefix = function() end }
@@ -955,6 +1039,12 @@ test('Tiered retention downsampler, compact records, and analytics clarity', () 
     throw new Error('Failed to load Config.lua: ' + to_jsstring(lua.lua_tostring(L, -1)));
   }
 
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
   const coreLua = fs.readFileSync(path.join(marketSyncDir, 'Core.lua'), 'utf8');
   if (lauxlib.luaL_dostring(L, to_luastring(coreLua)) !== 0) {
     throw new Error('Failed to load Core.lua: ' + to_jsstring(lua.lua_tostring(L, -1)));
@@ -1094,6 +1184,13 @@ test('Tiered retention downsampler, compact records, and analytics clarity', () 
 test('Individual scan observation, item normalization, HistoryLog logging, and immediate callback notifications', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mockEnv = `
     C_ChatInfo = { RegisterAddonMessagePrefix = function() end }
@@ -1272,6 +1369,13 @@ test('Individual scan observation, item normalization, HistoryLog logging, and i
 test('Auction age formatting masks float days into human-readable duration without decimals', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mockEnv = `
     C_ChatInfo = { RegisterAddonMessagePrefix = function() end }
@@ -1360,6 +1464,13 @@ test('Auction age formatting masks float days into human-readable duration witho
 test('MainFrame registers 7 tabs with Analytics, Processing, Alerts, and redirects ShowItemHistory to ShowAnalytics', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mockEnv = `
     MarketSync = MarketSync or {}
@@ -1700,7 +1811,8 @@ test('MainFrame registers 7 tabs with Analytics, Processing, Alerts, and redirec
   lualib.luaL_openlibs(legacyState);
   const legacyEnv = mockEnv.replace('MarketSyncDB = { LowRamMode = false',
     'MarketSyncDB = { UITheme = "legacy", LowRamMode = false');
-  for (const chunk of [legacyEnv, configLua, mainLua, `
+  const localeChunks = ['Locale.lua', 'enUS.lua'].map((f) => fs.readFileSync(path.join(marketSyncDir, 'Locales', f), 'utf8'));
+  for (const chunk of [legacyEnv, ...localeChunks, configLua, mainLua, `
     assert(MarketSyncDB.UITheme == "legacy", tostring(MarketSyncDB.UITheme))
     assert(MarketSync.GetUITheme() == "legacy", MarketSync.GetUITheme())
     local frame = MarketSync.CreateMainFrame()
@@ -1718,6 +1830,13 @@ test('MainFrame registers 7 tabs with Analytics, Processing, Alerts, and redirec
 test('AuctionHouse buy frame button hook and sidecar suppression across tabs', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mockEnv = `
     MarketSync = MarketSync or {}
@@ -1891,6 +2010,13 @@ test('AuctionHouse buy frame button hook and sidecar suppression across tabs', (
 test('Processing and Alerts panels adjust widths responsively for Auction House embedding', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mockEnv = `
     MarketSync = MarketSync or {}
@@ -2299,6 +2425,13 @@ test('Processing and Alerts panels adjust widths responsively for Auction House 
 test('Low RAM mode defaults, browse notice with RAM estimate, and AddOn Settings panel', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mockEnv = `
     MarketSync = MarketSync or {}
@@ -2410,6 +2543,12 @@ test('Low RAM mode defaults, browse notice with RAM estimate, and AddOn Settings
   const configLua = fs.readFileSync(path.join(marketSyncDir, 'Config.lua'), 'utf8');
   lauxlib.luaL_dostring(L, to_luastring(configLua));
 
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
   const coreLua = fs.readFileSync(path.join(marketSyncDir, 'Core.lua'), 'utf8');
   lauxlib.luaL_dostring(L, to_luastring(coreLua));
 
@@ -2571,6 +2710,13 @@ test('Alerts scope and Craft popout controls are wired without old presets', () 
 test('RefreshActiveTooltip safely handles anonymous buttons, character slots, and bag slots', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const mockEnv = `
     MarketSync = MarketSync or {}
@@ -2699,6 +2845,13 @@ test('RefreshActiveTooltip safely handles anonymous buttons, character slots, an
 test('Secret string and restricted value protection in tainted contexts', () => {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
 
   const initCode = `
     MarketSync = {}
@@ -2791,6 +2944,13 @@ test('Alert sounds are real sound kits on every client and old choices migrate',
   // Named SOUNDKIT values shared by the Vanilla, TBC and Wrath interface files.
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
+  for (const localeFile of ['Locale.lua', 'enUS.lua']) {
+    const localeLua = fs.readFileSync(path.join(marketSyncDir, 'Locales', localeFile), 'utf8');
+    if (lauxlib.luaL_dostring(L, to_luastring(localeLua)) !== 0) {
+      throw new Error('Failed to load ' + localeFile + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
+    }
+  }
+
   const script = `
     SOUNDKIT = { RAID_WARNING = 8959, READY_CHECK = 8960, AUCTION_WINDOW_OPEN = 5274,
       IG_QUEST_LIST_COMPLETE = 878, TELL_MESSAGE = 3081, LOOT_WINDOW_COIN_SOUND = 120,

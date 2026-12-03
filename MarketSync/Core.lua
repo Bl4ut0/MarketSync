@@ -8,7 +8,6 @@ local category  -- Forward declaration for minimap/options access
 
 if not StaticPopupDialogs then StaticPopupDialogs = {} end
 StaticPopupDialogs["MARKETSYNC_CONFIRM_SESSION_MUTE"] = {
-    text = "Mute all MarketSync alerts for this session? You can turn them back on with Shift-Left-Click on the minimap button. This confirmation appears only once.",
     button1 = YES,
     button2 = NO,
     OnAccept = function()
@@ -22,12 +21,10 @@ StaticPopupDialogs["MARKETSYNC_CONFIRM_SESSION_MUTE"] = {
 }
 
 StaticPopupDialogs["MARKETSYNC_CONFIRM_MARKET_DATA_RESET"] = {
-    text = "Delete all MarketSync auction scan and synchronized market data for this realm? This cannot be undone. Shopping lists, alerts, professions, and settings will be kept. The UI will reload afterward.",
-    button1 = "Delete Market Data",
     button2 = CANCEL or "Cancel",
     OnAccept = function()
         if MarketSync.IsSyncBusy and MarketSync.IsSyncBusy() then
-            print("|cFFFF8800[MarketSync]|r Reset canceled because a sync is active.")
+            print("|cFFFF8800[MarketSync]|r " .. MarketSync.L("MSG_RESET_CANCELED"))
             return
         end
         local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
@@ -53,6 +50,15 @@ StaticPopupDialogs["MARKETSYNC_CONFIRM_MARKET_DATA_RESET"] = {
     hideOnEscape = true,
     preferredIndex = 3,
 }
+
+local function RefreshLocalizedPopupText()
+    StaticPopupDialogs["MARKETSYNC_CONFIRM_SESSION_MUTE"].text = MarketSync.L("POPUP_MUTE_TEXT")
+    local resetDialog = StaticPopupDialogs["MARKETSYNC_CONFIRM_MARKET_DATA_RESET"]
+    resetDialog.text = MarketSync.L("POPUP_RESET_TEXT")
+    resetDialog.button1 = MarketSync.L("POPUP_RESET_BUTTON")
+end
+
+RefreshLocalizedPopupText()
 
 -- ================================================================
 -- MINIMAP BUTTON
@@ -107,17 +113,17 @@ local function CreateMinimapButton()
         OnTooltipShow = function(tooltip)
             tooltip:AddLine("MarketSync")
             tooltip:AddLine(" ")
-            tooltip:AddLine("|cFF00FF00Left-Click|r to Open Window")
+            tooltip:AddLine(MarketSync.L("MINIMAP_LEFT"))
             if CanOpenLedgerFromMinimap() then
-                tooltip:AddLine("|cFF00FF00Right-Click|r to Open Item Ledger")
-                tooltip:AddLine("|cFF00FF00Shift-Right-Click|r for Settings")
+                tooltip:AddLine(MarketSync.L("MINIMAP_RIGHT_LEDGER"))
+                tooltip:AddLine(MarketSync.L("MINIMAP_SHIFT_RIGHT_SETTINGS"))
             else
-                tooltip:AddLine("|cFF00FF00Right-Click|r for Settings")
+                tooltip:AddLine(MarketSync.L("MINIMAP_RIGHT_SETTINGS"))
             end
-            tooltip:AddLine("|cFF00FF00Middle-Click|r for Notifications")
-            tooltip:AddLine("|cFF00FF00Shift-Left-Click|r to toggle alerts for this session")
+            tooltip:AddLine(MarketSync.L("MINIMAP_MIDDLE"))
+            tooltip:AddLine(MarketSync.L("MINIMAP_SHIFT_LEFT"))
             if MarketSync.NotificationsMuted then
-                tooltip:AddLine("|cffffaa00Alerts muted until logout|r")
+                tooltip:AddLine(MarketSync.L("MINIMAP_MUTED"))
             end
         end,
     })
@@ -208,12 +214,12 @@ local function PopulateAddonSettings(panel)
     -- Header Title
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 20, -18)
-    title:SetText("|cFFFFD100MarketSync Configuration|r")
+    title:SetText("|cFFFFD100" .. MarketSync.L("PANEL_TITLE") .. "|r")
 
     -- Top-right shortcut button to open the portable MainFrame
     local btnOpenMain = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     btnOpenMain:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -28, -14)
-    SetPaddedButtonText(btnOpenMain, "Open MarketSync Window", 196)
+    SetPaddedButtonText(btnOpenMain, MarketSync.L("PANEL_OPEN_WINDOW"), 196)
     btnOpenMain:SetScript("OnClick", function()
         if MarketSync_ToggleUI then MarketSync_ToggleUI() end
         if SettingsPanel and SettingsPanel.Hide then SettingsPanel:Hide() end
@@ -224,7 +230,7 @@ local function PopulateAddonSettings(panel)
     subText:SetPoint("TOPLEFT", panel, "TOPLEFT", 20, -52)
     subText:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -28, -52)
     subText:SetJustifyH("LEFT")
-    subText:SetText("Memory, scanning, crafting, notifications, and peer sync.")
+    subText:SetText(MarketSync.L("PANEL_SUBTITLE"))
 
     -- ScrollFrame container
     local scroll = CreateFrame("ScrollFrame", "MarketSyncConfigScrollFrame", panel, "UIPanelScrollFrameTemplate")
@@ -329,17 +335,17 @@ local function PopulateAddonSettings(panel)
 
     local hMemory = cardMemory:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hMemory:SetPoint("TOPLEFT", 16, -14)
-    hMemory:SetText("|cffffd700Performance & Memory Management|r")
+    hMemory:SetText("|cffffd700" .. MarketSync.L("MEM_HEADER") .. "|r")
 
     local sMemory = cardMemory:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     sMemory:SetPoint("TOPLEFT", hMemory, "BOTTOMLEFT", 0, -6)
-    sMemory:SetText("Configure RAM conservation, on-demand loading, and background caching rate.")
+    sMemory:SetText(MarketSync.L("MEM_DESC"))
 
     local UpdateMemoryCardLayout
     local chkStartup
 
-    local chkLowRam = CreateOptCheckbox(cardMemory, 16, -58, "Enable Low RAM Mode (Default: ON)",
-        "Builds search data only when a page needs it, and frees a source after 5 minutes unused and off screen. Saved scan data is not affected.",
+    local chkLowRam = CreateOptCheckbox(cardMemory, 16, -58, MarketSync.L("LOWRAM"),
+        MarketSync.L("LOWRAM_DESC"),
         "LowRamMode", true, function(val)
             if not val and MarketSync.BuildSearchIndex then
                 MarketSync.BuildSearchIndex()
@@ -347,20 +353,20 @@ local function PopulateAddonSettings(panel)
             if UpdateMemoryCardLayout then UpdateMemoryCardLayout() end
         end)
 
-    local chkKeepMain = CreateOptCheckbox(cardMemory, 16, -88, "Keep Main Tab Source Loaded",
-        "In Low RAM mode, keep the source shown on the Main tab (Latest, Personal or Guild) loaded so it opens instantly. For Latest, Personal and Guild are built once, merged, then freed; new scans and syncs are added to Latest as they arrive. Everything else still loads on demand.",
+    local chkKeepMain = CreateOptCheckbox(cardMemory, 16, -88, MarketSync.L("KEEP_MAIN"),
+        MarketSync.L("KEEP_MAIN_DESC"),
         "LowRamKeepMain", false, function(val)
             if val and MarketSync.PreloadKeptSource then MarketSync.PreloadKeptSource() end
         end)
 
-    local chkKeepGuild = CreateOptCheckbox(cardMemory, 300, -88, "Keep Guild Index Loaded",
-        "In Low RAM mode, keep the Guild page's search index loaded so it opens instantly. Guild sync does not need this: it always reads your saved guild data directly.",
+    local chkKeepGuild = CreateOptCheckbox(cardMemory, 300, -88, MarketSync.L("KEEP_GUILD"),
+        MarketSync.L("KEEP_GUILD_DESC"),
         "LowRamKeepGuild", false, function(val)
             if val and MarketSync.LoadGuildCache then MarketSync.LoadGuildCache() end
         end)
 
-    chkStartup = CreateOptCheckbox(cardMemory, 16, -88, "Pre-Build Search Index on Startup",
-        "Pre-indexes stored auction data shortly after login. When Low RAM mode is enabled, on-demand indexing is recommended instead.",
+    chkStartup = CreateOptCheckbox(cardMemory, 16, -88, MarketSync.L("PREBUILD"),
+        MarketSync.L("PREBUILD_DESC"),
         "BuildCacheOnStartup", false, function(val)
             if val and MarketSync.BuildSearchIndex then MarketSync.BuildSearchIndex() end
         end)
@@ -368,7 +374,7 @@ local function PopulateAddonSettings(panel)
     -- Cache Build Speed Slider
     local speedHeader = cardMemory:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     speedHeader:SetPoint("TOPLEFT", 16, -122)
-    speedHeader:SetText("|cffffd700Cache Build Speed:|r")
+    speedHeader:SetText("|cffffd700" .. MarketSync.L("SPEED_HEADER") .. "|r")
 
     local speedSlider = CreateFrame("Slider", "MarketSyncAddonSpeedSlider", cardMemory, "OptionsSliderTemplate")
     speedSlider:SetPoint("LEFT", speedHeader, "RIGHT", 14, 0)
@@ -457,15 +463,15 @@ local function PopulateAddonSettings(panel)
 
     local hHistory = cardHistory:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hHistory:SetPoint("TOPLEFT", 16, -14)
-    hHistory:SetText("|cffffd700Saved History|r")
+    hHistory:SetText("|cffffd700" .. MarketSync.L("HIST_HEADER") .. "|r")
 
     local sHistory = cardHistory:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     sHistory:SetPoint("TOPLEFT", hHistory, "BOTTOMLEFT", 0, -6)
-    sHistory:SetText("How much price history MarketSync keeps in your saved data. Smaller settings use less disk and memory.")
+    sHistory:SetText(MarketSync.L("HIST_DESC"))
 
     local historyHeader = cardHistory:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     historyHeader:SetPoint("TOPLEFT", 16, -56)
-    historyHeader:SetText("|cffffd700History Kept:|r")
+    historyHeader:SetText("|cffffd700" .. MarketSync.L("HIST_KEPT") .. "|r")
 
     local historyDesc = cardHistory:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     historyDesc:SetPoint("TOPLEFT", historyHeader, "BOTTOMLEFT", 0, -10)
@@ -507,14 +513,14 @@ local function PopulateAddonSettings(panel)
 
     local hProf = cardProf:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hProf:SetPoint("TOPLEFT", 16, -14)
-    hProf:SetText("|cffffd700Professions & Crafting|r")
+    hProf:SetText("|cffffd700" .. MarketSync.L("PROF_HEADER") .. "|r")
 
     local sProf = cardProf:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     sProf:SetPoint("TOPLEFT", hProf, "BOTTOMLEFT", 0, -6)
-    sProf:SetText("Direct in-game trade skill margin calculations, vendor pricing, and materials tree.")
+    sProf:SetText(MarketSync.L("PROF_DESC"))
 
-    CreateOptCheckbox(cardProf, 16, -54, "TradeSkill Costs & Profitability (Production)",
-        "Show crafting costs, net profit margins (with 5% AH cut), vendor materials, and recursive component trees directly in the Blizzard TradeSkill window.",
+    CreateOptCheckbox(cardProf, 16, -54, MarketSync.L("PROF_TRADESKILL"),
+        MarketSync.L("PROF_TRADESKILL_DESC"),
         "EnableProfessionCraftInfo", true, function(val)
             if MarketSync.RefreshCraftingInfoUI then MarketSync.RefreshCraftingInfoUI() end
         end)
@@ -526,48 +532,48 @@ local function PopulateAddonSettings(panel)
 
     local hAH = cardAH:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hAH:SetPoint("TOPLEFT", 16, -14)
-    hAH:SetText("|cffffd700Auction House & Scanning|r")
+    hAH:SetText("|cffffd700" .. MarketSync.L("AH_HEADER") .. "|r")
 
     local sAH = cardAH:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     sAH:SetPoint("TOPLEFT", hAH, "BOTTOMLEFT", 0, -6)
-    sAH:SetText("Auction House integration, tooltip prices, yields, and chat price answering.")
+    sAH:SetText(MarketSync.L("AH_DESC"))
 
-    CreateOptCheckbox(cardAH, 16, -54, "Enable Analytics Tab",
-        "Show price history charts, volume trends, and item stats in both main window and Auction House.",
+    CreateOptCheckbox(cardAH, 16, -54, MarketSync.L("AH_ANALYTICS"),
+        MarketSync.L("AH_ANALYTICS_DESC"),
         "EnableAnalyticsTab", true, function(val)
             if MainFrame and MainFrame.RefreshTabVisibility then MainFrame.RefreshTabVisibility() end
             if MarketSync.AuctionHouse and MarketSync.AuctionHouse.RefreshTabVisibility then MarketSync.AuctionHouse.RefreshTabVisibility() end
         end)
 
-    CreateOptCheckbox(cardAH, 16, -84, "Use Auctionator Scanning (if present)",
-        "Let Auctionator perform full AH scans and import its price database. If disabled or Auctionator is absent, MarketSync uses its native high-speed scanner.",
+    CreateOptCheckbox(cardAH, 16, -84, MarketSync.L("AH_AUCTIONATOR"),
+        MarketSync.L("AH_AUCTIONATOR_DESC"),
         "UseAuctionatorScanner", Auctionator ~= nil and Auctionator.Database ~= nil, function(val)
             if MarketSyncDB then MarketSyncDB.AuctionatorScannerUserChoice = true end
             if MarketSync.Provider then MarketSync.Provider.Select() end
             if val and MarketSync.RegisterAuctionatorHooks then MarketSync.RegisterAuctionatorHooks() end
         end)
 
-    CreateOptCheckbox(cardAH, 16, -114, "Show Auction Prices on Tooltips",
-        "Display buyout prices, stack totals, and scan freshness directly on item tooltips.",
+    CreateOptCheckbox(cardAH, 16, -114, MarketSync.L("AH_TOOLTIP_PRICES"),
+        MarketSync.L("AH_TOOLTIP_PRICES_DESC"),
         "EnableTooltipAuctionPrice", true, nil)
 
-    CreateOptCheckbox(cardAH, 16, -144, "Show Expected Values (EV) on Tooltips",
-        "Show expected yields and EV values for Prospecting, Milling, and Disenchanting.",
+    CreateOptCheckbox(cardAH, 16, -144, MarketSync.L("AH_EV"),
+        MarketSync.L("AH_EV_DESC"),
         "EnableTooltipProb", true, nil)
 
-    CreateOptCheckbox(cardAH, 16, -174, "Enable Chat Price Check ('? [item]')",
-        "Automatically answer queries from other players using '? [Item Link]'.",
+    CreateOptCheckbox(cardAH, 16, -174, MarketSync.L("AH_CHAT"),
+        MarketSync.L("AH_CHAT_DESC"),
         "EnableChatPriceCheck", true, nil)
 
-    CreateOptCheckbox(cardAH, 16, -204, "Track Character Inventory and Show Tooltip Counts",
-        "Track bags, equipped items, bank, and mail across your characters. Turn this off to stop MarketSync tracking and item counts if you use Syndicator or Baganator.",
+    CreateOptCheckbox(cardAH, 16, -204, MarketSync.L("AH_INVENTORY"),
+        MarketSync.L("AH_INVENTORY_DESC"),
         "ShowItemsOnOtherCharacters", true, function(enabled)
             MarketSync.InventoryTracking.SetEnabled(enabled)
         end)
 
     local modHeader = cardAH:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     modHeader:SetPoint("TOPLEFT", 16, -268)
-    modHeader:SetText("|cffffd700Details Modifier Key:|r")
+    modHeader:SetText("|cffffd700" .. MarketSync.L("MOD_KEY") .. "|r")
 
     local modDropdown = CreateFrame("Frame", "MarketSyncAddonTooltipModDropdown", cardAH, "UIDropDownMenuTemplate")
     modDropdown:SetPoint("LEFT", modHeader, "RIGHT", -10, -2)
@@ -602,11 +608,11 @@ local function PopulateAddonSettings(panel)
 
     local hAudio = cardAudio:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hAudio:SetPoint("TOPLEFT", 16, -14)
-    hAudio:SetText("|cffffd700Audio & Notifications|r")
+    hAudio:SetText("|cffffd700" .. MarketSync.L("AUDIO_HEADER") .. "|r")
 
     local sAudio = cardAudio:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     sAudio:SetPoint("TOPLEFT", hAudio, "BOTTOMLEFT", 0, -6)
-    sAudio:SetText("Audible alert triggers and visual deal notifications.")
+    sAudio:SetText(MarketSync.L("AUDIO_DESC"))
 
     local UpdateAudioAndAlertsCard
     local chkBetaAlerts
@@ -615,11 +621,11 @@ local function PopulateAddonSettings(panel)
     lockedAudioNotice:SetPoint("TOPLEFT", 16, -54)
     lockedAudioNotice:SetPoint("RIGHT", cardAudio, "RIGHT", -16, 0)
     lockedAudioNotice:SetJustifyH("LEFT")
-    lockedAudioNotice:SetText("|cffffaa00[BETA LOCKED]|r Audio and visual notifications require the |cffffd700Price Alerts|r module.\nTurn on |cffffd700[BETA] Enable Price Alerts Tab|r under Beta Features below to unlock audio and alert settings.")
+    lockedAudioNotice:SetText(MarketSync.L("AUDIO_LOCKED"))
 
     local btnUnlockAudio = CreateFrame("Button", nil, cardAudio, "UIPanelButtonTemplate")
     btnUnlockAudio:SetPoint("TOPLEFT", lockedAudioNotice, "BOTTOMLEFT", 0, -12)
-    SetPaddedButtonText(btnUnlockAudio, "Enable Price Alerts (Beta)", 200)
+    SetPaddedButtonText(btnUnlockAudio, MarketSync.L("AUDIO_UNLOCK"), 200)
     btnUnlockAudio:SetScript("OnClick", function()
         if MarketSyncDB then MarketSyncDB.EnableAlertsTab = true end
         if chkBetaAlerts then chkBetaAlerts:SetChecked(true) end
@@ -628,8 +634,8 @@ local function PopulateAddonSettings(panel)
         if UpdateAudioAndAlertsCard then UpdateAudioAndAlertsCard() end
     end)
 
-    local chkNotifSound = CreateOptCheckbox(cardAudio, 16, -54, "Enable Notification Sounds",
-        "Play a sound when a tracked notification request triggers.",
+    local chkNotifSound = CreateOptCheckbox(cardAudio, 16, -54, MarketSync.L("NOTIF_SOUND"),
+        MarketSync.L("NOTIF_SOUND_DESC"),
         "EnableNotificationSounds", true, function(val)
             if UpdateAudioAndAlertsCard then UpdateAudioAndAlertsCard() end
         end)
@@ -670,7 +676,7 @@ local function PopulateAddonSettings(panel)
     btnPlaySound:SetPoint("LEFT", soundDropdown, "RIGHT", 8, 2)
     SetPaddedButtonText(btnPlaySound, ">", 36)
     btnPlaySound:SetScript("OnClick", PlaySelectedSound)
-    AttachTooltip(btnPlaySound, "Preview selected alert sound.")
+    AttachTooltip(btnPlaySound, MarketSync.L("SOUND_PREVIEW"))
 
     -- Volume Slider
     local volSlider = CreateFrame("Slider", "MarketSyncAddonVolSlider", cardAudio, "OptionsSliderTemplate")
@@ -681,7 +687,7 @@ local function PopulateAddonSettings(panel)
     if volSlider.SetObeyStepOnDrag then volSlider:SetObeyStepOnDrag(true) end
     if volSlider.Low then volSlider.Low:SetText("0%") end
     if volSlider.High then volSlider.High:SetText("100%") end
-    if volSlider.Text then volSlider.Text:SetText("Alert Volume") end
+    if volSlider.Text then volSlider.Text:SetText(MarketSync.L("ALERT_VOLUME")) end
 
     volSlider:SetScript("OnValueChanged", function(self, value)
         local val = math.floor(value + 0.5)
@@ -701,14 +707,14 @@ local function PopulateAddonSettings(panel)
     table.insert(refreshControls, RefreshVolume)
 
     -- Visual Alerts on right side of Card 4
-    local chkMinimapAlerts = CreateOptCheckbox(cardAudio, 320, -54, "Flash Minimap for Alerts",
-        "Flash the MarketSync minimap button until notifications are acknowledged.",
+    local chkMinimapAlerts = CreateOptCheckbox(cardAudio, 320, -54, MarketSync.L("FLASH_MINIMAP"),
+        MarketSync.L("FLASH_MINIMAP_DESC"),
         "EnableMinimapAlerts", true, function(val)
             if not val and MarketSync.StopMinimapFlash then MarketSync.StopMinimapFlash() end
         end)
 
-    local chkRaidAlerts = CreateOptCheckbox(cardAudio, 320, -84, "Show On-Screen Alert Banner",
-        "Display triggered notifications in the on-screen raid-warning banner.",
+    local chkRaidAlerts = CreateOptCheckbox(cardAudio, 320, -84, MarketSync.L("RAID_ALERTS"),
+        MarketSync.L("RAID_ALERTS_DESC"),
         "EnableRaidWarningAlerts", true, nil)
 
     UpdateAudioAndAlertsCard = function()
@@ -754,30 +760,30 @@ local cardSwarm = CreateCard(565, 188, cardAudio, -16)
 
     local hSwarm = cardSwarm:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hSwarm:SetPoint("TOPLEFT", 16, -14)
-    hSwarm:SetText("|cffffd700Data Sync & Swarm|r")
+    hSwarm:SetText("|cffffd700" .. MarketSync.L("SWARM_HEADER") .. "|r")
 
     local sSwarm = cardSwarm:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     sSwarm:SetPoint("TOPLEFT", hSwarm, "BOTTOMLEFT", 0, -6)
-    sSwarm:SetText("Peer-to-peer guild network synchronization, privacy, and latency management.")
+    sSwarm:SetText(MarketSync.L("SWARM_DESC"))
 
-    CreateOptCheckbox(cardSwarm, 16, -54, "Enable Guild Sync",
-        "Enable or disable guild data syncing. When disabled, the Guild Sync tab is hidden and swarm status shows as 'Disabled'.",
+    CreateOptCheckbox(cardSwarm, 16, -54, MarketSync.L("SYNC_GUILD"),
+        MarketSync.L("SYNC_GUILD_DESC"),
         "PassiveSync", true, function(val)
             if MainFrame and MainFrame.RefreshTabVisibility then MainFrame.RefreshTabVisibility() end
             if MarketSync.UpdateSwarmUI then MarketSync.UpdateSwarmUI(UnitName("player"), val and nil or "Disabled") end
             if MarketSync.InvalidateIndexCache then MarketSync.InvalidateIndexCache() end
         end)
 
-    CreateOptCheckbox(cardSwarm, 16, -84, "Enable Neutral AH Sync",
-        "Enable or disable Neutral AH data syncing.",
+    CreateOptCheckbox(cardSwarm, 16, -84, MarketSync.L("SYNC_NEUTRAL"),
+        MarketSync.L("SYNC_NEUTRAL_DESC"),
         "EnableNeutralSync", true, function(val)
             if MainFrame and MainFrame.RefreshTabVisibility then MainFrame.RefreshTabVisibility() end
             if MarketSync.UpdateSwarmUI then MarketSync.UpdateSwarmUI(UnitName("player"), val and nil or "Disabled") end
             if MarketSync.InvalidateIndexCache then MarketSync.InvalidateIndexCache() end
         end)
 
-    local chkLockMinimap = CreateOptCheckbox(cardSwarm, 16, -114, "Lock Minimap Button",
-        "Prevent the minimap button from being dragged.",
+    local chkLockMinimap = CreateOptCheckbox(cardSwarm, 16, -114, MarketSync.L("LOCK_MINIMAP"),
+        MarketSync.L("LOCK_MINIMAP_DESC"),
         nil, false, function(val)
             if MarketSyncDB then
                 if not MarketSyncDB.MinimapIcon then MarketSyncDB.MinimapIcon = {} end
@@ -794,8 +800,8 @@ local cardSwarm = CreateCard(565, 188, cardAudio, -16)
         end
     end)
 
-    local chkHideMinimap = CreateOptCheckbox(cardSwarm, 16, -144, "Hide Minimap Icon",
-        "Hide the MarketSync minimap button. Use AddOns settings or /ms to open MarketSync again.",
+    local chkHideMinimap = CreateOptCheckbox(cardSwarm, 16, -144, MarketSync.L("HIDE_MINIMAP"),
+        MarketSync.L("HIDE_MINIMAP_DESC"),
         nil, false, function(val)
             if MarketSync.SetMinimapIconHidden then MarketSync.SetMinimapIconHidden(val) end
         end)
@@ -807,16 +813,16 @@ local cardSwarm = CreateCard(565, 188, cardAudio, -16)
     -- Swarm Action Buttons
     local btnManageUsers = CreateFrame("Button", nil, cardSwarm, "UIPanelButtonTemplate")
     btnManageUsers:SetPoint("TOPRIGHT", cardSwarm, "TOPRIGHT", -16, -54)
-    SetPaddedButtonText(btnManageUsers, "Manage Users", 180)
-    AttachTooltip(btnManageUsers, "Block or unblock sync partners.")
+    SetPaddedButtonText(btnManageUsers, MarketSync.L("MANAGE_USERS"), 180)
+    AttachTooltip(btnManageUsers, MarketSync.L("MANAGE_USERS_DESC"))
     btnManageUsers:SetScript("OnClick", function()
         if MarketSync.ShowUserManagementDialog then MarketSync.ShowUserManagementDialog() end
     end)
 
     local btnSmartBandwidth = CreateFrame("Button", nil, cardSwarm, "UIPanelButtonTemplate")
     btnSmartBandwidth:SetPoint("TOPLEFT", btnManageUsers, "BOTTOMLEFT", 0, -12)
-    SetPaddedButtonText(btnSmartBandwidth, "Smart Rules", 180)
-    AttachTooltip(btnSmartBandwidth, "Configure where background sync and cache indexing are allowed.")
+    SetPaddedButtonText(btnSmartBandwidth, MarketSync.L("SMART_RULES"), 180)
+    AttachTooltip(btnSmartBandwidth, MarketSync.L("SMART_RULES_DESC"))
     btnSmartBandwidth:SetScript("OnClick", function()
         if MarketSync.ShowSmartRulesDialog then MarketSync.ShowSmartRulesDialog() end
     end)
@@ -828,21 +834,21 @@ local cardBeta = CreateCard(565, 122, cardSwarm, -16)
 
     local hBeta = cardBeta:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hBeta:SetPoint("TOPLEFT", 16, -14)
-    hBeta:SetText("|cffffaa00Beta & Experimental Features|r")
+    hBeta:SetText("|cffffaa00" .. MarketSync.L("BETA_HEADER") .. "|r")
 
     local sBeta = cardBeta:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     sBeta:SetPoint("TOPLEFT", hBeta, "BOTTOMLEFT", 0, -6)
-    sBeta:SetText("Modules currently under active development.")
+    sBeta:SetText(MarketSync.L("BETA_DESC"))
 
-    CreateOptCheckbox(cardBeta, 16, -54, "|cffff6600[BETA]|r Enable Processing Tab",
-        "Show the Processing tab (recursive solver, vendor arbitrage, and batch shopping list) on MainFrame and Auction House.",
+    CreateOptCheckbox(cardBeta, 16, -54, MarketSync.L("BETA_PROCESSING"),
+        MarketSync.L("BETA_PROCESSING_DESC"),
         "EnableProcessingTab", false, function(val)
             if MainFrame and MainFrame.RefreshTabVisibility then MainFrame.RefreshTabVisibility() end
             if MarketSync.AuctionHouse and MarketSync.AuctionHouse.RefreshTabVisibility then MarketSync.AuctionHouse.RefreshTabVisibility() end
         end)
 
-    chkBetaAlerts = CreateOptCheckbox(cardBeta, 16, -84, "|cffff6600[BETA]|r Enable Price Alerts Tab",
-        "Show the Alerts tab (price alerts, watchlist, and deal triggers) on both portable window and Auction House.",
+    chkBetaAlerts = CreateOptCheckbox(cardBeta, 16, -84, MarketSync.L("BETA_ALERTS"),
+        MarketSync.L("BETA_ALERTS_DESC"),
         "EnableAlertsTab", false, function(val)
             if MainFrame and MainFrame.RefreshTabVisibility then MainFrame.RefreshTabVisibility() end
             if MarketSync.AuctionHouse and MarketSync.AuctionHouse.RefreshTabVisibility then MarketSync.AuctionHouse.RefreshTabVisibility() end
@@ -850,21 +856,21 @@ local cardBeta = CreateCard(565, 122, cardSwarm, -16)
         end)
 
 
-    local cardAppearance = CreateCard(565, 116, cardBeta, -16)
+    local cardAppearance = CreateCard(565, 153, cardBeta, -16)
     local appearanceTitle = cardAppearance:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     appearanceTitle:SetPoint("TOPLEFT", 16, -14)
-    appearanceTitle:SetText("|cffffd700Window Theme|r")
+    appearanceTitle:SetText("|cffffd700" .. MarketSync.L("THEME_HEADER") .. "|r")
     local appearanceHint = cardAppearance:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     appearanceHint:SetPoint("TOPLEFT", appearanceTitle, "BOTTOMLEFT", 0, -6)
     appearanceHint:SetWidth(533)
     appearanceHint:SetJustifyH("LEFT")
-    appearanceHint:SetText("Auto uses Legacy on older clients and Forever on modern clients. Type /reload after changing.")
+    appearanceHint:SetText(MarketSync.L("THEME_HINT"))
     local themeDropdown = CreateFrame("Frame", nil, cardAppearance, "UIDropDownMenuTemplate")
     themeDropdown:SetPoint("TOPLEFT", cardAppearance, "TOPLEFT", 0, -64)
     if UIDropDownMenu_SetWidth then UIDropDownMenu_SetWidth(themeDropdown, 180) end
     if UIDropDownMenu_Initialize then
         UIDropDownMenu_Initialize(themeDropdown, function()
-            for _, theme in ipairs({{"auto", "Auto (game version)"}, {"forever", "Forever"}, {"legacy", "Legacy"}}) do
+            for _, theme in ipairs({{"auto", MarketSync.L("THEME_AUTO")}, {"forever", "Forever"}, {"legacy", "Legacy"}}) do
                 local info = UIDropDownMenu_CreateInfo()
                 info.text, info.value = theme[2], theme[1]
                 info.checked = MarketSync.GetUIThemePreference and MarketSync.GetUIThemePreference() == theme[1]
@@ -885,26 +891,69 @@ local cardBeta = CreateCard(565, 122, cardSwarm, -16)
         end
     end)
 
+    -- Interface language. Text in open windows changes after /reload.
+    local langLabel = cardAppearance:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    langLabel:SetPoint("TOPLEFT", 262, -62)
+    langLabel:SetText(MarketSync.L("LANG_HEADER"))
+    local langDropdown = CreateFrame("Frame", "MarketSyncAddonLanguageDropdown", cardAppearance, "UIDropDownMenuTemplate")
+    langDropdown:SetPoint("TOPLEFT", cardAppearance, "TOPLEFT", 246, -78)
+    if UIDropDownMenu_SetWidth then UIDropDownMenu_SetWidth(langDropdown, 180) end
+    local function LanguageDisplayName(code)
+        if code == "auto" then return MarketSync.L("LANG_AUTO") end
+        for _, lang in ipairs(MarketSync.Locale.LANGUAGES) do
+            if lang.code == code then return lang.name end
+        end
+        return code
+    end
+    if UIDropDownMenu_Initialize then
+        UIDropDownMenu_Initialize(langDropdown, function()
+            local options = { { code = "auto", name = MarketSync.L("LANG_AUTO") } }
+            for _, lang in ipairs(MarketSync.Locale.LANGUAGES) do
+                options[#options + 1] = lang
+            end
+            for _, opt in ipairs(options) do
+                local info = UIDropDownMenu_CreateInfo()
+                info.text, info.value = opt.name, opt.code
+                info.checked = MarketSync.Locale.GetPreference() == opt.code
+                info.func = function()
+                    if CloseDropDownMenus then CloseDropDownMenus() end
+                    MarketSync.Locale.SetPreference(opt.code)
+                    if UIDropDownMenu_SetText then UIDropDownMenu_SetText(langDropdown, opt.name) end
+                end
+                UIDropDownMenu_AddButton(info)
+            end
+        end)
+    end
+    if UIDropDownMenu_SetText then
+        UIDropDownMenu_SetText(langDropdown, LanguageDisplayName(MarketSync.Locale.GetPreference()))
+    end
+
+    local languageHint = cardAppearance:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    languageHint:SetPoint("TOPLEFT", 16, -110)
+    languageHint:SetWidth(533)
+    languageHint:SetJustifyH("LEFT")
+    languageHint:SetText(MarketSync.L("LANG_HINT"))
+
     local cardDebug = CreateCard(565, 176, cardAppearance, -16)
     local debugTitle = cardDebug:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     debugTitle:SetPoint("TOPLEFT", 16, -14)
-    debugTitle:SetText("|cffffd700Debugging & Diagnostics|r")
+    debugTitle:SetText("|cffffd700" .. MarketSync.L("DEBUG_HEADER") .. "|r")
     local debugHint = cardDebug:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
     debugHint:SetPoint("TOPLEFT", debugTitle, "BOTTOMLEFT", 0, -6)
-    debugHint:SetText("Optional portable tab, diagnostic messages, and maintenance tools.")
+    debugHint:SetText(MarketSync.L("DEBUG_DESC"))
 
-    CreateOptCheckbox(cardDebug, 16, -54, "Show Debugging Tab in MarketSync Window",
-        "Keep the Debugging tab visible in the portable MarketSync window.",
+    CreateOptCheckbox(cardDebug, 16, -54, MarketSync.L("DEBUG_TAB"),
+        MarketSync.L("DEBUG_TAB_DESC"),
         "EnableDebuggingTab", true, function()
             if MarketSync.RefreshTabVisibility then MarketSync.RefreshTabVisibility() end
         end)
-    CreateOptCheckbox(cardDebug, 16, -84, "Enable Debug Diagnostics",
-        "Print verbose synchronization, retention, and scanning diagnostics in chat.",
+    CreateOptCheckbox(cardDebug, 16, -84, MarketSync.L("DEBUG_DIAG"),
+        MarketSync.L("DEBUG_DIAG_DESC"),
         "DebugMode", false, nil)
 
     local openDebug = CreateFrame("Button", nil, cardDebug, "UIPanelButtonTemplate")
     openDebug:SetPoint("TOPLEFT", cardDebug, "TOPLEFT", 16, -122)
-    SetPaddedButtonText(openDebug, "Open Debugging Window", 200)
+    SetPaddedButtonText(openDebug, MarketSync.L("DEBUG_OPEN"), 200)
     openDebug:SetScript("OnClick", function()
         if MarketSync.CreateMainFrame then MarketSync.CreateMainFrame() end
         if MarketSync.OpenDebuggingWindow then MarketSync.OpenDebuggingWindow() end
@@ -1446,6 +1495,7 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
             end
         elseif arg1 == ADDON_NAME or arg1 == "AuctionatorAnnouncer" then
             MarketSync.InitializeDB()
+            RefreshLocalizedPopupText()
             HandleAuctionatorScannerDetection()
             CreateMinimapButton()
             if MarketSync.Provider and MarketSync.Provider.Initialize then
@@ -1961,22 +2011,22 @@ SlashCmdList["MarketSync"] = function(msg)
     elseif cmd == "unblock" then
         if #arg > 0 then MarketSync.ToggleBlock(arg, "unblock") else print("|cFF00FF00[MarketSync]|r Usage: /ms unblock [playername]") end
     else
-        print("|cFF00FF00[MarketSync]|r Commands:")
-        print("  /ms [search|browse] (also /marketsync, /aucann) - Toggle main MarketSync window.")
-        print("  /ms craft (or /mscraft, /crafts) - Open Crafting & Materials Manager.")
+        print("|cFF00FF00[MarketSync]|r " .. MarketSync.L("HELP_HEADER"))
+        print("  " .. MarketSync.L("HELP_OPEN"))
+        print("  " .. MarketSync.L("HELP_CRAFT"))
         if MarketSync.RunLedgerCommand then
-            print("  /ms ledger (or /msledger, /ledger) - Open Item & Gold Ledger.")
+            print("  " .. MarketSync.L("HELP_LEDGER"))
         end
-        print("  /ms sidecar (or /sidecar, /mssidecar) - Toggle Shopping Lists & Bag Selling drawer.")
-        print("  /ms import [string] - Import a !MS1! shopping list string (or open dialog).")
-        print("  /ms export [list] - Export a shopping list to a !MS1! string.")
-        print("  /ms theme [legacy|forever|auto] - Switch UI theme.")
-        print("  /ms config (or /ms stats) - Open settings panel.")
-        print("  /ms tooltip - Check the price tooltip (hover an item first).")
-        print("  /ms debug - Turn debug messages in chat on or off.")
-        print("  /ms block [name] - Block a sender.")
-        print("  /ms unblock [name] - Unblock a sender.")
-        print("  /msdata - Review MarketSync data.")
+        print("  " .. MarketSync.L("HELP_SIDECAR"))
+        print("  " .. MarketSync.L("HELP_IMPORT"))
+        print("  " .. MarketSync.L("HELP_EXPORT"))
+        print("  " .. MarketSync.L("HELP_THEME"))
+        print("  " .. MarketSync.L("HELP_CONFIG"))
+        print("  " .. MarketSync.L("HELP_TOOLTIP"))
+        print("  " .. MarketSync.L("HELP_DEBUG"))
+        print("  " .. MarketSync.L("HELP_BLOCK"))
+        print("  " .. MarketSync.L("HELP_UNBLOCK"))
+        print("  " .. MarketSync.L("HELP_DATA"))
     end
 end
 

@@ -982,6 +982,13 @@ function createAddonSim(options = {}) {
     return loaded;
   }
 
+  // Locale core and every language file, as the TOC loads them. Core.lua
+  // builds some text when it loads, so simulators must have MarketSync.L.
+  const localesDir = path.join(__dirname, '..', 'MarketSync', 'Locales');
+  loadLuaFile(path.join(localesDir, 'Locale.lua'));
+  for (const name of fs.readdirSync(localesDir).sort()) {
+    if (name.endsWith('.lua') && name !== 'Locale.lua') loadLuaFile(path.join(localesDir, name));
+  }
   return { L, run, loadLuaFile, loadToc };
 }
 

@@ -926,13 +926,15 @@ function MarketSync.CreateAnalyticsPanel(parent)
 
     local itemName = banner:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     itemName:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, -2)
-    itemName:SetPoint("RIGHT", -215, 0)
+    -- Outside the Auction House the source dropdown shares the banner row with
+    -- Favorite and Search in AH, so the name stops further left there.
+    itemName:SetPoint("RIGHT", isEmbedded and -215 or -345, 0)
     itemName:SetJustifyH("LEFT")
     panel.name = itemName
 
     local itemSub = banner:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     itemSub:SetPoint("TOPLEFT", itemName, "BOTTOMLEFT", 0, -4)
-    itemSub:SetPoint("RIGHT", -215, 0)
+    itemSub:SetPoint("RIGHT", isEmbedded and -215 or -345, 0)
     itemSub:SetJustifyH("LEFT")
     itemSub:SetText("Price Analytics & Historiography")
     panel.subtitle = itemSub
@@ -1033,53 +1035,88 @@ function MarketSync.CreateAnalyticsPanel(parent)
     sep1:SetPoint("TOPRIGHT", rightInset, "TOPRIGHT", -10, isEmbedded and -56 or -52)
     sep1:SetColorTexture(MarketSync.GetThemeColor("headerBorder"))
 
-    -- Source toggles (phase 3): choose which history the graph shows. They sit in
-    -- the top-right of the right panel. Check placement in game.
+    -- History source: one dropdown showing the current source, with the choices
+    -- in its menu. It is a child of the banner: the banner takes mouse clicks
+    -- (right-click menu), and the old buttons sat under it, so clicks never
+    -- reached them.
     local SOURCE_CHOICES = {
-        { key = "local", label = "Local + Sync", x = -10 },
-        { key = "datapack", label = "Data Pack", x = -98 },
-        { key = "neutral", label = "Neutral AH", x = -186 },
+        { key = "local", label = "Local + Sync", tip = "Your scans and guild sync data." },
+        { key = "datapack", label = "Data Pack", onDemand = true,
+          tip = "Your market's Data Pack history. It loads on demand: choosing it asks first, then loads it into memory until you /reload." },
+        { key = "neutral", label = "Neutral AH", tip = "Neutral Auction House prices." },
     }
-    local sourceButtons = {}
+    local function SourceLabel(key)
+        for _, choice in ipairs(SOURCE_CHOICES) do
+            if choice.key == key then return choice.label end
+        end
+        return SOURCE_CHOICES[1].label
+    end
+    local sourceDropdown
     panel.historySource = (MarketSyncDB and MarketSyncDB.AnalyticsSource) or "local"
     local function SetHistorySource(source)
         panel.historySource = source
         if MarketSyncDB then MarketSyncDB.AnalyticsSource = source end
-        for key, btn in pairs(sourceButtons) do
-            if btn.LockHighlight and btn.UnlockHighlight then
-                if key == source then btn:LockHighlight() else btn:UnlockHighlight() end
-            end
-        end
+        if sourceDropdown then sourceDropdown:SetLabel(SourceLabel(source)) end
         if panel.currentKey and panel.ShowItem then
             panel:ShowItem(panel.currentKey, panel.currentLink, panel.currentName, panel.currentIcon, panel.currentPrice)
         end
     end
-    for _, choice in ipairs(SOURCE_CHOICES) do
-        local btn = CreateFrame("Button", nil, rightInset, "UIPanelButtonTemplate")
-        btn:SetSize(86, 20)
-        btn:SetText(choice.label)
-        if isEmbedded then
-            -- Just under Favorite / Search in AH (banner top-right), above the graph (-58).
-            btn:SetPoint("TOPRIGHT", rightInset, "TOPRIGHT", choice.x, -28)
-        else
-            -- Sit in the strip above the item banner so they don't cover Favorite / Search in AH.
-            btn:SetPoint("BOTTOMRIGHT", rightInset, "TOPRIGHT", choice.x, 4)
+    local function ChooseSource(key)
+        -- The Data Pack is big: confirm before it goes into memory, and only
+        -- switch once it has actually loaded.
+        if key == "datapack" and not (MarketSync.IsDataPackLoaded and MarketSync.IsDataPackLoaded()) then
+            MarketSync.ConfirmDataPackLoad(function()
+                if MarketSync.LoadDataPackNow and MarketSync.LoadDataPackNow() then
+                    SetHistorySource("datapack")
+                    print("|cffffd700[MarketSync]|r Data Pack loaded. When you are finished with it, type /reload to release its memory for best performance.")
+                end
+            end)
+            return
         end
-        btn:SetScript("OnClick", function()
-            -- The Data Pack is big: confirm before it goes into memory, and only
-            -- switch once it has actually loaded.
-            if choice.key == "datapack" and not (MarketSync.IsDataPackLoaded and MarketSync.IsDataPackLoaded()) then
-                MarketSync.ConfirmDataPackLoad(function()
-                    if MarketSync.LoadDataPackNow and MarketSync.LoadDataPackNow() then
-                        SetHistorySource("datapack")
-                    end
-                end)
-                return
-            end
-            SetHistorySource(choice.key)
-        end)
-        sourceButtons[choice.key] = btn
+        SetHistorySource(key)
     end
+    panel.ChooseHistorySource = ChooseSource
+    if MarketSync.CreateDropdownButton then
+        sourceDropdown = MarketSync.CreateDropdownButton(banner,
+            "MarketSyncAnalyticsSourceMenu" .. (isEmbedded and "AH" or "Main"), 120, 22, function(_, level)
+                for _, choice in ipairs(SOURCE_CHOICES) do
+                    local info = UIDropDownMenu_CreateInfo()
+                    -- On-demand sources say so until loaded, so the click is not a surprise.
+                    local label = choice.label
+                    if choice.onDemand then
+                        local loaded = MarketSync.IsDataPackLoaded and MarketSync.IsDataPackLoaded()
+                        label = label .. (loaded and " |cff88ff88(loaded)|r" or " |cffaaaaaa(on demand)|r")
+                    end
+                    info.text, info.value = label, choice.key
+                    info.checked = panel.historySource == choice.key
+                    info.tooltipTitle, info.tooltipText, info.tooltipOnButton = choice.label, choice.tip, true
+                    info.func = function()
+                        if CloseDropDownMenus then CloseDropDownMenus() end
+                        ChooseSource(choice.key)
+                    end
+                    UIDropDownMenu_AddButton(info, level)
+                end
+            end)
+    else
+        -- Without the shared dropdown helper (minimal test harnesses), show the source on a plain button.
+        sourceDropdown = CreateFrame("Button", nil, banner, "UIPanelButtonTemplate")
+        sourceDropdown:SetSize(120, 22)
+        function sourceDropdown:SetLabel(text) self:SetText(tostring(text or "")) end
+    end
+    if isEmbedded then
+        -- Under Search in AH at the top of the banner, above the graph.
+        sourceDropdown:SetPoint("TOPRIGHT", searchAHBtn, "BOTTOMRIGHT", 0, -2)
+    else
+        sourceDropdown:SetPoint("RIGHT", favBannerBtn, "LEFT", -4, 0)
+    end
+    sourceDropdown:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("History Source", 1, 1, 1)
+        GameTooltip:AddLine("Choose which price history the graph shows.", 0.8, 0.8, 0.8, true)
+        GameTooltip:Show()
+    end)
+    sourceDropdown:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    panel.sourceDropdown = sourceDropdown
     SetHistorySource(panel.historySource)
     panel.sep1 = sep1
 

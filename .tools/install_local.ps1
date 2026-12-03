@@ -3,7 +3,7 @@ param(
     [ValidateSet("_anniversary_", "_classic_", "_classic_beta_", "_classic_era_", "_classic_era_ptr_", "_forever_", "_retail_")]
     [string]$Product = "_anniversary_",
 
-    [ValidateSet("MarketSync", "MarketSyncLedger")]
+    [ValidateSet("MarketSync", "MarketSyncHistory", "MarketSyncLedger")]
     [string]$Addon = "MarketSync",
 
     [string]$WowRoot = "C:\Program Files (x86)\World of Warcraft"
@@ -135,8 +135,8 @@ try {
     Assert-ManifestsEqual -Expected $sourceManifest -Actual $installedManifest -Label "Installed copy"
 
     $tocHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $target "$Addon.toc")).Hash
-    Write-Host "Verified MarketSync v$version in ${Product}: $($installedManifest.Count) files"
-    Write-Host "  MarketSync.toc SHA256: $tocHash"
+    Write-Host "Verified $Addon v$version in ${Product}: $($installedManifest.Count) files"
+    Write-Host "  $Addon.toc SHA256: $tocHash"
 }
 catch {
     $failure = $_

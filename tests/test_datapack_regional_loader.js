@@ -252,4 +252,18 @@ test('PLAYER_ENTERING_WORLD purges stale GuildData rows and does not load the Da
   `);
 });
 
+test('Classic realm names with spaces, hyphens or (AU) reach the index key the data pack build writes', () => {
+  const sim = makeSim({ flavor: 'classic', interface: 50503 });
+  sim.run(`
+    GetCurrentRegionName = function() return "US" end
+    for realm, alias in pairs({ ["Arugal (AU)"] = "arugalau", ["Old Blanchy"] = "oldblanchy", ["Lei Shen"] = "leishen", ["Ra-den"] = "raden" }) do
+      local ctx = MarketSync.GetDataPackMarketContext({ realm = realm })
+      assert(ctx.realmSlug == alias, realm .. " normalizes to " .. alias .. ", got " .. tostring(ctx.realmSlug))
+      local found = false
+      for _, key in ipairs(ctx.partitionKeys) do if key == alias .. "@CrossFaction" then found = true end end
+      assert(found, realm .. " looks up " .. alias .. "@CrossFaction")
+    end
+  `);
+});
+
 console.log(`All ${passed} regional DataPack loader tests passed.`);

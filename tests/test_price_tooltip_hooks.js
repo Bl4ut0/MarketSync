@@ -135,6 +135,25 @@ test('Startup offers a pack only when it is newer than both full scans and sync'
   assert(shown == 1, "the same pack build is not offered twice")
 `);
 
+test('Pack dates come from the market pack itself; there is no core MarketSyncData addon', `
+  local savedContext = MarketSync.GetDataPackMarketContext
+  MarketSync.GetDataPackMarketContext = function()
+    return { candidateAddons = { "MarketSyncData_Forever_pvp_Horde" }, partitionKeys = { "pvp@Horde" } }
+  end
+  C_AddOns = C_AddOns or {}
+  local savedMeta = C_AddOns.GetAddOnMetadata
+  C_AddOns.GetAddOnMetadata = function(addon, field)
+    if addon == "MarketSyncData_Forever_pvp_Horde" then
+      return ({ ["X-PackDate"] = "2026-12-01", ["X-PackLastSlot"] = "1796100000" })[field]
+    end
+    return nil -- the old core addon is not installed
+  end
+  local date, from = MarketSync.GetDataPackMetadata("X-PackDate")
+  assert(date == "2026-12-01" and from == "MarketSyncData_Forever_pvp_Horde", "read from the market's own pack")
+  assert(tonumber((MarketSync.GetDataPackMetadata("X-PackLastSlot"))) == 1796100000)
+  MarketSync.GetDataPackMarketContext, C_AddOns.GetAddOnMetadata = savedContext, savedMeta
+`);
+
 test('Crafting and Processing price from the newest of Personal and Guild', `
   local db = MarketSync.GetRealmDB()
   db.GuildData = db.GuildData or {}
