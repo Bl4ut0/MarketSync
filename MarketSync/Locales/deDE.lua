@@ -95,6 +95,8 @@ MarketSync.Locale.Register("deDE", {
     BETA_PROCESSING_DESC = "Den Verarbeitungs-Reiter (rekursiver Löser, Händlerarbitrage und Einkaufsliste im Stapel) im Hauptfenster und im Auktionshaus anzeigen.",
     BETA_ALERTS = "|cffff6600[BETA]|r Preiswarnungen-Reiter aktivieren",
     BETA_ALERTS_DESC = "Den Warnungen-Reiter (Preiswarnungen, Beobachtungsliste und Angebotsauslöser) im tragbaren Fenster und im Auktionshaus anzeigen.",
+    BETA_FOREVER_DE = "Entzauberungswerte (Forever)",
+    BETA_FOREVER_DE_DESC = "Entzauberungswerte in WoW Forever anzeigen. Forever nutzt eine eigene Entzauberungstabelle, die MarketSync noch nicht kennt; die Werte sind daher Schätzungen.",
 
     THEME_HEADER = "Fensterdesign",
     THEME_HINT = "Auto nutzt Legacy auf älteren Clients und Forever auf modernen Clients. Nach dem Ändern /reload eingeben.",

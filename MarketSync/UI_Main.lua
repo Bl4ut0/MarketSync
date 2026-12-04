@@ -1576,10 +1576,29 @@ local function CreateMainFrame()
         if MarketSyncDB then self:SetChecked(MarketSyncDB.EnableAlertsTab == true) end
     end)
 
+    -- Forever only: disenchant values there are estimates, so they are a Beta opt-in.
+    local isForeverClient = MarketSync.IsDisenchantApproximate and MarketSync.IsDisenchantApproximate()
+    local chkBetaForeverDE = CreateCheckbox(betaBox, chkBetaAlerts, "BOTTOMLEFT",
+        MarketSync.L("BETA_FOREVER_DE"), MarketSync.L("BETA_FOREVER_DE_DESC"))
+    chkBetaForeverDE:ClearAllPoints()
+    chkBetaForeverDE:SetPoint("TOPLEFT", chkBetaAlerts, "BOTTOMLEFT", 0, -4)
+    chkBetaForeverDE:SetScript("OnClick", function(self)
+        MarketSyncDB.EnableForeverDisenchantBeta = self:GetChecked()
+        print("|cFF00FF00[MarketSync]|r " .. MarketSync.L("BETA_FOREVER_DE") .. ": " .. (self:GetChecked() and "Enabled" or "Disabled"))
+    end)
+    chkBetaForeverDE:SetScript("OnShow", function(self)
+        if MarketSyncDB then self:SetChecked(MarketSyncDB.EnableForeverDisenchantBeta == true) end
+    end)
+    if not isForeverClient then chkBetaForeverDE:Hide() end
+
     local chkDebug = CreateCheckbox(betaBox, chkBetaAlerts, "BOTTOMLEFT",
         "Debug Messages", "Print verbose synchronization and scanner diagnostics in chat.")
     chkDebug:ClearAllPoints()
-    chkDebug:SetPoint("TOPLEFT", chkBetaAlerts, "BOTTOMLEFT", 0, -8)
+    if isForeverClient then
+        chkDebug:SetPoint("TOPLEFT", chkBetaForeverDE, "BOTTOMLEFT", 0, -4)
+    else
+        chkDebug:SetPoint("TOPLEFT", chkBetaAlerts, "BOTTOMLEFT", 0, -8)
+    end
     chkDebug:SetScript("OnClick", function(self)
         MarketSyncDB.DebugMode = self:GetChecked()
     end)

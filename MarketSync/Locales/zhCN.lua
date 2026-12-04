@@ -97,6 +97,8 @@ MarketSync.Locale.Register("zhCN", {
     BETA_PROCESSING_DESC = "在主窗口和拍卖行中显示加工标签页（递归求解器、商人套利和批量购物清单）。",
     BETA_ALERTS = "|cffff6600[测试版]|r 启用价格提醒标签页",
     BETA_ALERTS_DESC = "在便携窗口和拍卖行中显示提醒标签页（价格提醒、关注列表和交易触发器）。",
+    BETA_FOREVER_DE = "分解价值（Forever）",
+    BETA_FOREVER_DE_DESC = "在 WoW Forever 中显示分解价值。Forever 使用自己的分解表，MarketSync 尚未收录，因此这些数值为估算值。",
 
     THEME_HEADER = "窗口主题",
     THEME_HINT = "“自动”在旧客户端上使用 Legacy，在新客户端上使用 Forever。更改后请输入 /reload。",

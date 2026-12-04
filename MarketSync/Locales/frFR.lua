@@ -95,6 +95,8 @@ MarketSync.Locale.Register("frFR", {
     BETA_PROCESSING_DESC = "Afficher l'onglet Traitement (solveur récursif, arbitrage chez les marchands et liste d'achat par lots) dans la fenêtre principale et à l'hôtel des ventes.",
     BETA_ALERTS = "|cffff6600[BÊTA]|r Activer l'onglet Alertes de prix",
     BETA_ALERTS_DESC = "Afficher l'onglet Alertes (alertes de prix, liste de surveillance et déclencheurs de bonnes affaires) dans la fenêtre portable et à l'hôtel des ventes.",
+    BETA_FOREVER_DE = "Valeurs de désenchantement (Forever)",
+    BETA_FOREVER_DE_DESC = "Afficher les valeurs de désenchantement dans WoW Forever. Forever utilise sa propre table de désenchantement, que MarketSync ne connaît pas encore : ces valeurs sont donc des estimations.",
 
     THEME_HEADER = "Thème de la fenêtre",
     THEME_HINT = "Auto utilise Legacy sur les anciens clients et Forever sur les clients modernes. Tapez /reload après la modification.",

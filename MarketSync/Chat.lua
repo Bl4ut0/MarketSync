@@ -1956,7 +1956,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
                     local extraInfo = ""
 
                     -- Add Disenchanting Breakdown
-                    if MarketSync.EstimateDisenchantEV then
+                    if MarketSync.EstimateDisenchantEV and (not MarketSync.AreDisenchantValuesShown or MarketSync.AreDisenchantValuesShown()) then
                         local getItemInfo = MarketSync.GetItemInfo or (C_Item and C_Item.GetItemInfo) or GetItemInfo
                         local getDetailedIlvl = MarketSync.GetDetailedItemLevelInfo or (C_Item and C_Item.GetDetailedItemLevelInfo) or GetDetailedItemLevelInfo
                         local quality, classID
@@ -1973,7 +1973,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
                             local ev = MarketSync.EstimateDisenchantEV(quality, ilvl, isWeapon)
                             if ev and ev > 0 then
                                 local approx = MarketSync.IsDisenchantApproximate and MarketSync.IsDisenchantApproximate()
-                                extraInfo = extraInfo .. string.format(" - DE EV%s: %s", approx and " (approx.)" or "",
+                                extraInfo = extraInfo .. string.format(" - DE EV%s: %s", approx and " (Beta)" or "",
                                     MarketSync.FormatMoney(ev))
                             end
                         end

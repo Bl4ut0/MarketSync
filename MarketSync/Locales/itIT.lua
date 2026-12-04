@@ -95,6 +95,8 @@ MarketSync.Locale.Register("itIT", {
     BETA_PROCESSING_DESC = "Mostra la scheda Elaborazione (solutore ricorsivo, arbitraggio con i mercanti e lista della spesa per lotti) nella finestra principale e nella casa d'aste.",
     BETA_ALERTS = "|cffff6600[BETA]|r Attiva la scheda Avvisi di prezzo",
     BETA_ALERTS_DESC = "Mostra la scheda Avvisi (avvisi di prezzo, lista di controllo e trigger delle offerte) sia nella finestra portatile sia nella casa d'aste.",
+    BETA_FOREVER_DE = "Valori di disincanto (Forever)",
+    BETA_FOREVER_DE_DESC = "Mostra i valori di disincanto in WoW Forever. Forever usa una propria tabella di disincanto, che MarketSync non ha ancora, quindi questi valori sono stime.",
 
     THEME_HEADER = "Tema della finestra",
     THEME_HINT = "Automatico usa Legacy sui client più vecchi e Forever su quelli moderni. Scrivi /reload dopo la modifica.",

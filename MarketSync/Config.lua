@@ -697,6 +697,7 @@ function MarketSync.InitializeDB()
     if MarketSyncDB.TooltipModifier == nil then MarketSyncDB.TooltipModifier = "SHIFT" end
     if MarketSyncDB.EnableProcessingTab == nil then MarketSyncDB.EnableProcessingTab = false end
     if MarketSyncDB.EnableAlertsTab == nil then MarketSyncDB.EnableAlertsTab = false end
+    if MarketSyncDB.EnableForeverDisenchantBeta == nil then MarketSyncDB.EnableForeverDisenchantBeta = false end
     if MarketSyncDB.EnableAnalyticsTab == nil then MarketSyncDB.EnableAnalyticsTab = true end
     if MarketSyncDB.UseAuctionatorScanner == nil then
         MarketSyncDB.UseAuctionatorScanner = Auctionator ~= nil and Auctionator.Database ~= nil

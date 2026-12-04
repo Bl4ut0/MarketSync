@@ -99,6 +99,8 @@ MarketSync.Locale.Register("trTR", {
     BETA_PROCESSING_DESC = "İşleme sekmesini (özyinelemeli çözücü, satıcı arbitrajı ve toplu alışveriş listesi) ana pencerede ve müzayede evinde gösterir.",
     BETA_ALERTS = "|cffff6600[BETA]|r Fiyat Uyarıları sekmesini etkinleştir",
     BETA_ALERTS_DESC = "Uyarılar sekmesini (fiyat uyarıları, izleme listesi ve fırsat tetikleyicileri) taşınabilir pencerede ve müzayede evinde gösterir.",
+    BETA_FOREVER_DE = "Büyü bozma değerleri (Forever)",
+    BETA_FOREVER_DE_DESC = "WoW Forever'da büyü bozma değerlerini gösterir. Forever kendi büyü bozma tablosunu kullanır; MarketSync bunu henüz bilmediği için bu değerler tahminidir.",
 
     THEME_HEADER = "Pencere Teması",
     THEME_HINT = "Otomatik, eski istemcilerde Legacy, modern istemcilerde Forever kullanır. Değiştirdikten sonra /reload yazın.",

@@ -110,6 +110,8 @@ MarketSync.Locale.Register("enUS", {
     BETA_PROCESSING_DESC = "Show the Processing tab (recursive solver, vendor arbitrage, and batch shopping list) on MainFrame and Auction House.",
     BETA_ALERTS = "|cffff6600[BETA]|r Enable Price Alerts Tab",
     BETA_ALERTS_DESC = "Show the Alerts tab (price alerts, watchlist, and deal triggers) on both portable window and Auction House.",
+    BETA_FOREVER_DE = "Forever disenchant values",
+    BETA_FOREVER_DE_DESC = "Show disenchant values on WoW Forever. Forever uses its own disenchant table, which MarketSync does not have yet, so these values are estimates.",
 
     -- Window theme
     THEME_HEADER = "Window Theme",

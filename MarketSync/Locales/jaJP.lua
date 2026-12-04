@@ -99,6 +99,8 @@ MarketSync.Locale.Register("jaJP", {
     BETA_PROCESSING_DESC = "メインウィンドウとオークションハウスに加工タブ（再帰ソルバー、商人のアービトラージ、一括の買い物リスト）を表示します。",
     BETA_ALERTS = "|cffff6600[ベータ]|r 価格アラートタブを有効にする",
     BETA_ALERTS_DESC = "ポータブルウィンドウとオークションハウスに、アラートタブ（価格アラート、ウォッチリスト、お得な取引のトリガー）を表示します。",
+    BETA_FOREVER_DE = "分解価値（Forever）",
+    BETA_FOREVER_DE_DESC = "WoW Forever で分解価値を表示します。Forever は独自の分解テーブルを使っており、MarketSync はまだそれを持っていないため、これらの値は推定値です。",
 
     THEME_HEADER = "ウィンドウのテーマ",
     THEME_HINT = "「自動」は古いクライアントでは Legacy、新しいクライアントでは Forever を使います。変更後は /reload と入力してください。",

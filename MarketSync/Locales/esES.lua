@@ -96,6 +96,8 @@ MarketSync.Locale.Register("esES", {
     BETA_PROCESSING_DESC = "Muestra la pestaña Procesamiento (solucionador recursivo, arbitraje con vendedores y lista de compra por lotes) en la ventana principal y en la casa de subastas.",
     BETA_ALERTS = "|cffff6600[BETA]|r Activar la pestaña Alertas de precio",
     BETA_ALERTS_DESC = "Muestra la pestaña Alertas (alertas de precio, lista de seguimiento y activadores de ofertas) en la ventana portátil y en la casa de subastas.",
+    BETA_FOREVER_DE = "Valores de desencantamiento (Forever)",
+    BETA_FOREVER_DE_DESC = "Muestra los valores de desencantamiento en WoW Forever. Forever usa su propia tabla de desencantamiento, que MarketSync aún no tiene, así que estos valores son estimaciones.",
 
     THEME_HEADER = "Tema de la ventana",
     THEME_HINT = "Automático usa Legacy en clientes antiguos y Forever en los modernos. Escribe /reload después de cambiarlo.",

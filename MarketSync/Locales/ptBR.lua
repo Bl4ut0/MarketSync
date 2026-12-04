@@ -98,6 +98,8 @@ MarketSync.Locale.Register("ptBR", {
     BETA_PROCESSING_DESC = "Mostra a aba de Processamento (solucionador recursivo, arbitragem com vendedores e lista de compras em lote) na janela principal e na casa de leilões.",
     BETA_ALERTS = "|cffff6600[BETA]|r Ativar aba de Alertas de preço",
     BETA_ALERTS_DESC = "Mostra a aba de Alertas (alertas de preço, lista de observação e gatilhos de ofertas) na janela portátil e na casa de leilões.",
+    BETA_FOREVER_DE = "Valores de desencantamento (Forever)",
+    BETA_FOREVER_DE_DESC = "Mostra os valores de desencantamento no WoW Forever. O Forever usa sua própria tabela de desencantamento, que o MarketSync ainda não tem, então esses valores são estimativas.",
 
     THEME_HEADER = "Tema da janela",
     THEME_HINT = "Automático usa Legacy em clientes antigos e Forever nos modernos. Digite /reload depois de alterar.",

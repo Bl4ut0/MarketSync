@@ -834,7 +834,7 @@ local cardSwarm = CreateCard(565, 188, cardAudio, -16)
     -- ================================================================
     -- CARD 6: BETA & EXPERIMENTAL FEATURES
     -- ================================================================
-local cardBeta = CreateCard(565, 122, cardSwarm, -16)
+local cardBeta = CreateCard(565, 152, cardSwarm, -16)
 
     local hBeta = cardBeta:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hBeta:SetPoint("TOPLEFT", 16, -14)
@@ -858,6 +858,12 @@ local cardBeta = CreateCard(565, 122, cardSwarm, -16)
             if MarketSync.AuctionHouse and MarketSync.AuctionHouse.RefreshTabVisibility then MarketSync.AuctionHouse.RefreshTabVisibility() end
             if UpdateAudioAndAlertsCard then UpdateAudioAndAlertsCard() end
         end)
+
+    -- Forever disenchant values are estimates from the Classic table, so they
+    -- stay hidden on Forever unless this Beta setting is on.
+    CreateOptCheckbox(cardBeta, 16, -114, MarketSync.L("BETA_FOREVER_DE"),
+        MarketSync.L("BETA_FOREVER_DE_DESC"),
+        "EnableForeverDisenchantBeta", false, function() end)
 
 
     local cardAppearance = CreateCard(565, 153, cardBeta, -16)

@@ -97,6 +97,8 @@ MarketSync.Locale.Register("pirate", {
     BETA_PROCESSING_DESC = "Show the Processing tab (the recursive solver, vendor arbitrage, and batch shopping list) on the MainFrame and Auction House.",
     BETA_ALERTS = "|cffff6600[BETA]|r Enable the Price Alarms Tab",
     BETA_ALERTS_DESC = "Show the Alarms tab (price alarms, the watch list, and deal triggers) on the portable window and Auction House.",
+    BETA_FOREVER_DE = "Forever disenchant plunder",
+    BETA_FOREVER_DE_DESC = "Show disenchant values on WoW Forever, matey. Forever keeps its own disenchant charts, which MarketSync hasn't plundered yet, so these be guesses.",
 
     THEME_HEADER = "Window Paint",
     THEME_HINT = "Auto paints in Legacy on the old hulls and Forever on the new ones. Type /reload after changin'.",

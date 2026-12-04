@@ -97,6 +97,8 @@ MarketSync.Locale.Register("koKR", {
     BETA_PROCESSING_DESC = "주 창과 경매장에 가공 탭(재귀 해결기, 상인 차익 거래, 일괄 구매 목록)을 표시합니다.",
     BETA_ALERTS = "|cffff6600[베타]|r 가격 알림 탭 사용",
     BETA_ALERTS_DESC = "휴대용 창과 경매장에 알림 탭(가격 알림, 관심 목록, 특가 트리거)을 표시합니다.",
+    BETA_FOREVER_DE = "마력 추출 가치 (Forever)",
+    BETA_FOREVER_DE_DESC = "WoW Forever에서 마력 추출 가치를 표시합니다. Forever는 자체 마력 추출 표를 사용하며 MarketSync에는 아직 없으므로 이 값은 추정치입니다.",
 
     THEME_HEADER = "창 테마",
     THEME_HINT = "자동은 이전 클라이언트에서 Legacy, 최신 클라이언트에서 Forever를 사용합니다. 변경 후 /reload를 입력하세요.",

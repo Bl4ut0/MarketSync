@@ -247,25 +247,51 @@ test('scanner expands headers, keeps recipes across filtered scans, reads the Cr
   `);
 });
 
-test('Forever disenchant estimates are marked approximate everywhere they show', () => {
+test('Forever disenchant values are a Beta feature: hidden by default, labelled Beta when on', () => {
   const L = createLuaState(`MarketSync.GetClientFlavor = function() return ClientFlavor end`);
   execLua(L, `
+    MarketSyncDB = MarketSyncDB or {}
+    local function offersDisenchant()
+      for _, processType in ipairs(MarketSync.GetSupportedProcessingTypes(false)) do
+        if processType == "DISENCHANT" then return true end
+      end
+      return false
+    end
+
     ClientFlavor = "forever"
-    assert(MarketSync.IsDisenchantApproximate() == true, "Forever estimates are approximate")
+    MarketSyncDB.EnableForeverDisenchantBeta = nil
+    assert(MarketSync.IsDisenchantApproximate() == true, "Forever estimates come from the Classic table")
+    assert(MarketSync.AreDisenchantValuesShown() == false, "Forever hides disenchant values unless the Beta setting is on")
+    assert(not offersDisenchant(), "Processing must not offer disenchanting on Forever while the Beta setting is off")
+
+    MarketSyncDB.EnableForeverDisenchantBeta = true
+    assert(MarketSync.AreDisenchantValuesShown() == true, "the Beta setting shows Forever disenchant values")
+    assert(offersDisenchant(), "Processing offers disenchanting once the Beta setting is on")
     assert(MarketSync.FOREVER_DISENCHANT_NOTE:find("Forever uses its own disenchant table", 1, true))
+
     ClientFlavor = "classic"
+    MarketSyncDB.EnableForeverDisenchantBeta = nil
     assert(MarketSync.IsDisenchantApproximate() == false, "Classic uses its real table")
+    assert(MarketSync.AreDisenchantValuesShown() == true, "Classic always shows disenchant values")
+    assert(offersDisenchant(), "Classic always offers disenchanting")
   `);
   const uiSource = fs.readFileSync(path.join(marketSyncDir, 'UI_Processing.lua'), 'utf8');
   const chatSource = fs.readFileSync(path.join(marketSyncDir, 'Chat.lua'), 'utf8');
-  if (!processingLua.includes('Disenchant Value (approx.):') || !processingLua.includes('tooltip:AddLine(MarketSync.FOREVER_DISENCHANT_NOTE')) {
-    throw new Error('Item tooltips must label Forever disenchant values as approximate');
+  const configSource = fs.readFileSync(path.join(marketSyncDir, 'Config.lua'), 'utf8');
+  if (!processingLua.includes('Disenchant Value (Beta):') || !processingLua.includes('tooltip:AddLine(MarketSync.FOREVER_DISENCHANT_NOTE')) {
+    throw new Error('Item tooltips must label Forever disenchant values as Beta');
+  }
+  if ((processingLua.match(/EstimateDisenchantEV and MarketSync\.AreDisenchantValuesShown\(\)/g) || []).length !== 2) {
+    throw new Error('Both item tooltip paths must hide Forever disenchant values while the Beta setting is off');
   }
   if (!uiSource.includes('ColorWarn(MarketSync.FOREVER_DISENCHANT_NOTE)')) {
     throw new Error('Processing details must carry the Forever disenchant note');
   }
-  if (!chatSource.includes('approx and " (approx.)"')) {
-    throw new Error('Chat price output must label Forever disenchant values as approximate');
+  if (!chatSource.includes('approx and " (Beta)"') || !chatSource.includes('MarketSync.AreDisenchantValuesShown()')) {
+    throw new Error('Chat price output must hide Forever disenchant values unless Beta is on, and label them Beta');
+  }
+  if (!configSource.includes('MarketSyncDB.EnableForeverDisenchantBeta = false')) {
+    throw new Error('The Forever disenchant Beta setting must default to off');
   }
 });
 

@@ -91,7 +91,8 @@ local function IsProcessTypeSupported(processType)
         return false
     end
     if processKey == "DISENCHANT" then
-        return true
+        -- Forever disenchant values are a Beta feature (see AreDisenchantValuesShown).
+        return not MarketSync.AreDisenchantValuesShown or MarketSync.AreDisenchantValuesShown()
     end
     for _, def in pairs(MarketSync.ProcessingData or {}) do
         if tostring(def.type or ""):upper() == processKey then
@@ -1751,10 +1752,18 @@ local function EstimateDisenchantEV(quality, itemLevel, classOrWeapon, itemID, p
 end
 
 -- Forever has its own disenchant odds, which MarketSync does not have yet; its
--- estimates come from the Classic/TBC table and are shown as approximate.
-MarketSync.FOREVER_DISENCHANT_NOTE = "Approximate: Forever uses its own disenchant table, which MarketSync does not have yet."
+-- estimates come from the Classic/TBC table. On Forever, disenchant values are a
+-- Beta feature: hidden unless the player turns on "Forever disenchant values".
+MarketSync.FOREVER_DISENCHANT_NOTE = "Beta: Forever uses its own disenchant table, which MarketSync does not have yet, so these values are estimates."
 function MarketSync.IsDisenchantApproximate()
     return MarketSync.GetClientFlavor ~= nil and MarketSync.GetClientFlavor() == "forever"
+end
+
+-- True when disenchant values may be shown: always outside Forever, and on
+-- Forever only with the Beta setting on.
+function MarketSync.AreDisenchantValuesShown()
+    if not MarketSync.IsDisenchantApproximate() then return true end
+    return MarketSyncDB ~= nil and MarketSyncDB.EnableForeverDisenchantBeta == true
 end
 
 -- Public API for UI or other modules; retain the existing positional returns.
@@ -3731,7 +3740,7 @@ local function AddPriceLines(tooltip, data)
     end
 
     -- 2. Check Disenchanting
-    if MarketSync.EstimateDisenchantEV then
+    if MarketSync.EstimateDisenchantEV and MarketSync.AreDisenchantValuesShown() then
         local quality, classID
         if link then
             _, _, quality, _, _, _, _, _, _, _, _, classID = SafeGetItemInfo(link)
@@ -3761,7 +3770,7 @@ local function AddPriceLines(tooltip, data)
 
             if not isShift then
                 if ev and ev > 0 then
-                    tooltip:AddDoubleLine(approximate and "|cffffd700Disenchant Value (approx.):|r" or "|cffffd700Disenchant Value:|r",
+                    tooltip:AddDoubleLine(approximate and "|cffffd700Disenchant Value (Beta):|r" or "|cffffd700Disenchant Value:|r",
                         string.format("|cff00ff00%s|r", MarketSync.FormatMoney(ev)))
                 end
             else
@@ -3837,7 +3846,7 @@ end
 
 function MarketSync.HasExtraTooltipDetails(itemID, link)
     if not itemID then return false end
-    if MarketSync.EstimateDisenchantEV then
+    if MarketSync.EstimateDisenchantEV and MarketSync.AreDisenchantValuesShown() then
         local quality, classID
         if link then _, _, quality, _, _, _, _, _, _, _, _, classID = SafeGetItemInfo(link)
         else _, _, quality, _, _, _, _, _, _, _, _, classID = SafeGetItemInfo(itemID) end

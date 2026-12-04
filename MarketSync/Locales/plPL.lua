@@ -99,6 +99,8 @@ MarketSync.Locale.Register("plPL", {
     BETA_PROCESSING_DESC = "Pokazuje kartę Przetwarzanie (rekurencyjny solver, arbitraż u handlarzy i partiowa lista zakupów) w oknie głównym i w domu aukcyjnym.",
     BETA_ALERTS = "|cffff6600[BETA]|r Włącz kartę Alertów cen",
     BETA_ALERTS_DESC = "Pokazuje kartę Alerty (alerty cen, lista obserwowanych i wyzwalacze okazji) w przenośnym oknie i w domu aukcyjnym.",
+    BETA_FOREVER_DE = "Wartości rozczarowania (Forever)",
+    BETA_FOREVER_DE_DESC = "Pokazuje wartości rozczarowania w WoW Forever. Forever używa własnej tabeli rozczarowania, której MarketSync jeszcze nie ma, więc te wartości są szacunkowe.",
 
     THEME_HEADER = "Motyw okna",
     THEME_HINT = "Automatyczny używa Legacy na starszych klientach, a Forever na nowszych. Po zmianie wpisz /reload.",
