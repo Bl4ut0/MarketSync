@@ -2,7 +2,7 @@
 ## Title: MarketSync History
 ## Notes: Older MarketSync price history. Loads only when Analytics needs it, so normal play keeps it out of memory.
 ## Author: Alex Mammen
-## Version: 0.9.8-rc2
+## Version: 0.9.8-rc3
 ## Dependencies: MarketSync
 ## LoadOnDemand: 1
 ## SavedVariables: MarketSyncHistoryDB

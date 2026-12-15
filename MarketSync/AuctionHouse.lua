@@ -25,7 +25,7 @@ function AH.TabVisibility()
     return {
         search = true,
         scanner = not useAuctionatorScan,
-        processing = db.EnableProcessingTab == true,
+        processing = db.EnableProcessingTab ~= false,
         alerts = db.EnableAlertsTab == true,
         analytics = db.EnableAnalyticsTab ~= false,
     }

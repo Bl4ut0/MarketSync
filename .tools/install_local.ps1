@@ -1,12 +1,12 @@
 [CmdletBinding()]
 param(
     [ValidateSet("_anniversary_", "_classic_", "_classic_beta_", "_classic_era_", "_classic_era_ptr_", "_forever_", "_retail_")]
-    [string]$Product = "_anniversary_",
+    [string]$Product = "_forever_",
 
     [ValidateSet("MarketSync", "MarketSyncHistory", "MarketSyncLedger")]
     [string]$Addon = "MarketSync",
 
-    [string]$WowRoot = "C:\Program Files (x86)\World of Warcraft"
+    [string]$WowRoot = "W:\"
 )
 
 Set-StrictMode -Version Latest

@@ -545,7 +545,7 @@ local function PopulateAddonSettings(panel)
     CreateOptCheckbox(cardAH, 16, -54, MarketSync.L("AH_ANALYTICS"),
         MarketSync.L("AH_ANALYTICS_DESC"),
         "EnableAnalyticsTab", true, function(val)
-            if MainFrame and MainFrame.RefreshTabVisibility then MainFrame.RefreshTabVisibility() end
+            if MarketSync.RefreshTabVisibility then MarketSync.RefreshTabVisibility() end
             if MarketSync.AuctionHouse and MarketSync.AuctionHouse.RefreshTabVisibility then MarketSync.AuctionHouse.RefreshTabVisibility() end
         end)
 
@@ -773,17 +773,19 @@ local cardSwarm = CreateCard(565, 188, cardAudio, -16)
     CreateOptCheckbox(cardSwarm, 16, -54, MarketSync.L("SYNC_GUILD"),
         MarketSync.L("SYNC_GUILD_DESC"),
         "PassiveSync", true, function(val)
-            if MainFrame and MainFrame.RefreshTabVisibility then MainFrame.RefreshTabVisibility() end
+            if MarketSync.RefreshTabVisibility then MarketSync.RefreshTabVisibility() end
             if MarketSync.UpdateSwarmUI then MarketSync.UpdateSwarmUI(UnitName("player"), val and nil or "Disabled") end
             if MarketSync.InvalidateIndexCache then MarketSync.InvalidateIndexCache() end
+            if MarketSync.SendAdvertisement then MarketSync.SendAdvertisement() end
         end)
 
     CreateOptCheckbox(cardSwarm, 16, -84, MarketSync.L("SYNC_NEUTRAL"),
         MarketSync.L("SYNC_NEUTRAL_DESC"),
         "EnableNeutralSync", true, function(val)
-            if MainFrame and MainFrame.RefreshTabVisibility then MainFrame.RefreshTabVisibility() end
+            if MarketSync.RefreshTabVisibility then MarketSync.RefreshTabVisibility() end
             if MarketSync.UpdateSwarmUI then MarketSync.UpdateSwarmUI(UnitName("player"), val and nil or "Disabled") end
             if MarketSync.InvalidateIndexCache then MarketSync.InvalidateIndexCache() end
+            if MarketSync.SendNeutralAdvertisement then MarketSync.SendNeutralAdvertisement() end
         end)
 
     local chkLockMinimap = CreateOptCheckbox(cardSwarm, 16, -114, MarketSync.L("LOCK_MINIMAP"),
@@ -846,15 +848,15 @@ local cardBeta = CreateCard(565, 152, cardSwarm, -16)
 
     CreateOptCheckbox(cardBeta, 16, -54, MarketSync.L("BETA_PROCESSING"),
         MarketSync.L("BETA_PROCESSING_DESC"),
-        "EnableProcessingTab", false, function(val)
-            if MainFrame and MainFrame.RefreshTabVisibility then MainFrame.RefreshTabVisibility() end
+        "EnableProcessingTab", true, function(val)
+            if MarketSync.RefreshTabVisibility then MarketSync.RefreshTabVisibility() end
             if MarketSync.AuctionHouse and MarketSync.AuctionHouse.RefreshTabVisibility then MarketSync.AuctionHouse.RefreshTabVisibility() end
         end)
 
     chkBetaAlerts = CreateOptCheckbox(cardBeta, 16, -84, MarketSync.L("BETA_ALERTS"),
         MarketSync.L("BETA_ALERTS_DESC"),
         "EnableAlertsTab", false, function(val)
-            if MainFrame and MainFrame.RefreshTabVisibility then MainFrame.RefreshTabVisibility() end
+            if MarketSync.RefreshTabVisibility then MarketSync.RefreshTabVisibility() end
             if MarketSync.AuctionHouse and MarketSync.AuctionHouse.RefreshTabVisibility then MarketSync.AuctionHouse.RefreshTabVisibility() end
             if UpdateAudioAndAlertsCard then UpdateAudioAndAlertsCard() end
         end)
@@ -1503,6 +1505,7 @@ end
 SafeRegisterEvent(eventFrame, "ADDON_LOADED")
 SafeRegisterEvent(eventFrame, "PLAYER_INTERACTION_MANAGER_FRAME_SHOW")
 SafeRegisterEvent(eventFrame, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
+SafeRegisterEvent(eventFrame, "GROUP_ROSTER_UPDATE")
 eventFrame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" then
         if arg1 == "Auctionator" then
@@ -1595,6 +1598,13 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
                 end
             end
             Step()
+        end)
+
+        -- STAGE 1.7: Backend version check ping (10-18s after login)
+        C_Timer.After(10 + math.random(0, 8), function()
+            if MarketSync.BroadcastVersionPing then
+                MarketSync.BroadcastVersionPing()
+            end
         end)
 
         -- STAGE 2: Passive sync (45s) - sets up guild advertisement ticker
@@ -1828,7 +1838,20 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
         end
         if MarketSync.RefreshKnownCraftingRecipes then
             local source = (event == "CRAFT_SHOW" or event == "CRAFT_UPDATE") and "craft" or "trade"
-            MarketSync.RefreshKnownCraftingRecipes(source)
+            local scanned = MarketSync.RefreshKnownCraftingRecipes(source)
+            if not scanned and source == "trade" and C_Timer and C_Timer.After
+                and (event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_DATA_SOURCE_CHANGED") then
+                C_Timer.After(0.25, function()
+                    if MarketSync.RefreshKnownCraftingRecipes then
+                        MarketSync.RefreshKnownCraftingRecipes("trade")
+                    end
+                end)
+            end
+        end
+
+    elseif event == "GROUP_ROSTER_UPDATE" then
+        if MarketSync.BroadcastVersionPing then
+            MarketSync.BroadcastVersionPing()
         end
 
     -- ================================================================
@@ -1837,6 +1860,11 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
     -- ================================================================
     elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED"
         or event == "ZONE_CHANGED_NEW_AREA" then
+        if event == "ZONE_CHANGED_NEW_AREA" and MarketSync.BroadcastVersionPing then
+            C_Timer.After(3, function()
+                if MarketSync.BroadcastVersionPing then MarketSync.BroadcastVersionPing() end
+            end)
+        end
 
         -- Short delay to let WoW state settle (IsInInstance can lag slightly on zone transitions)
         C_Timer.After(0.5, function()

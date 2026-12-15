@@ -689,7 +689,7 @@ local function CreateMainFrame()
                 shouldHide = true
             elseif i == 3 and MarketSyncDB and MarketSyncDB.EnableAnalyticsTab == false then
                 shouldHide = true
-            elseif i == 4 and MarketSyncDB and not MarketSyncDB.EnableProcessingTab then
+            elseif i == 4 and MarketSyncDB and MarketSyncDB.EnableProcessingTab == false then
                 shouldHide = true
             elseif i == 5 and MarketSyncDB and not MarketSyncDB.EnableAlertsTab then
                 shouldHide = true
@@ -1217,7 +1217,7 @@ local function CreateMainFrame()
     end)
 
     local chkAnalytics = CreateCheckbox(boxAH, chkTradeSkill, "BOTTOMLEFT",
-        "Enable Analytics Tab", "Show price history charts, volume trends, and item stats on both portable window and Auction House.")
+        "|cffff6600[BETA]|r Enable Analytics Tab", "Show price history charts, volume trends, and item stats on both portable window and Auction House.")
     chkAnalytics:SetScript("OnClick", function(self)
         MarketSyncDB.EnableAnalyticsTab = self:GetChecked()
         print("|cFF00FF00[MarketSync]|r Analytics " .. (self:GetChecked() and "Enabled" or "Disabled"))
@@ -1560,7 +1560,7 @@ local function CreateMainFrame()
         if MarketSync.AuctionHouse and MarketSync.AuctionHouse.RefreshTabVisibility then MarketSync.AuctionHouse.RefreshTabVisibility() end
     end)
     chkBetaProcessing:SetScript("OnShow", function(self)
-        if MarketSyncDB then self:SetChecked(MarketSyncDB.EnableProcessingTab == true) end
+        if MarketSyncDB then self:SetChecked(MarketSyncDB.EnableProcessingTab ~= false) end
     end)
 
     chkBetaAlerts = CreateCheckbox(betaBox, chkBetaProcessing, "BOTTOMLEFT",
@@ -1699,10 +1699,6 @@ local function CreateMainFrame()
     btnCloseRules:SetScript("OnClick", function() smartRulesFrame:Hide() end)
 
     MarketSync.SmartRulesFrame = smartRulesFrame
-    function MarketSync.ShowSmartRulesDialog()
-        if not smartRulesFrame then return end
-        if smartRulesFrame:IsShown() then smartRulesFrame:Hide() else smartRulesFrame:Show() end
-    end
 
     btnSmartBandwidth:SetScript("OnClick", function()
         MarketSync.ShowSmartRulesDialog()
@@ -1925,16 +1921,8 @@ local function CreateMainFrame()
     addBtn:SetScript("OnClick", DoManualBlock)
     addBox:SetScript("OnEnterPressed", DoManualBlock)
 
+    userMgmtFrame.RefreshUserList = RefreshUserList
     MarketSync.UserMgmtFrame = userMgmtFrame
-    function MarketSync.ShowUserManagementDialog()
-        if not userMgmtFrame then return end
-        if userMgmtFrame:IsShown() then
-            userMgmtFrame:Hide()
-        else
-            RefreshUserList()
-            userMgmtFrame:Show()
-        end
-    end
 
     btnManageUsers:SetScript("OnClick", function()
         MarketSync.ShowUserManagementDialog()
@@ -2431,12 +2419,7 @@ local function CreateMainFrame()
         RefreshDebugResources()
     end)
 
-    function MarketSync.OpenDebuggingWindow()
-        if not MainFrame:IsShown() then MainFrame:Show() end
-        MainFrame.debuggingOpenOverride = true
-        RefreshTabVisibility()
-        SelectTab(6)
-    end
+    MainFrame.SelectTab = SelectTab
     MainFrame:HookScript("OnHide", function(self)
         if self.debuggingOpenOverride then
             self.debuggingOpenOverride = nil
@@ -2457,6 +2440,39 @@ end
 
 -- ================================================================
 MarketSync.CreateMainFrame = CreateMainFrame
+
+function MarketSync.ShowSmartRulesDialog()
+    if not MainFrame then CreateMainFrame() end
+    local frame = MarketSync.SmartRulesFrame
+    if not frame then return end
+    if frame:IsShown() then
+        frame:Hide()
+    else
+        frame:Show()
+        if frame.Raise then frame:Raise() end
+    end
+end
+
+function MarketSync.ShowUserManagementDialog()
+    if not MainFrame then CreateMainFrame() end
+    local frame = MarketSync.UserMgmtFrame
+    if not frame then return end
+    if frame:IsShown() then
+        frame:Hide()
+    else
+        if frame.RefreshUserList then frame.RefreshUserList() end
+        frame:Show()
+        if frame.Raise then frame:Raise() end
+    end
+end
+
+function MarketSync.OpenDebuggingWindow()
+    if not MainFrame then CreateMainFrame() end
+    if not MainFrame:IsShown() then MainFrame:Show() end
+    MainFrame.debuggingOpenOverride = true
+    if MainFrame.RefreshTabVisibility then MainFrame.RefreshTabVisibility() end
+    if MainFrame.SelectTab then MainFrame.SelectTab(6) end
+end
 
 -- Global Toggle Function
 -- ================================================================

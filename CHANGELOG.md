@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.8-rc3] - 2026-12-14
+
+### Added
+- **Sidecar Craft Tab Overhaul**: Unified the Craft tab toolbar (`[ List v ] [ Scan ] [ Actions v ]`) to match the Shopping tab, added a live-search **Add Craft Recipe** picker popup (`Actions > Add Craft...`) displaying item icons, quality-colored names, and professions across known and catalog recipes, added collapsible crafts and nested `CRAFT:` sub-categories with item icons, and wired the standard right-click item/craft context menu.
+- **Profession Cache Controls**: Added a **Clear Cache** button beside **Rescan open window** in the **Professions...** dialog (`MarketSync.ClearKnownCraftingRecipes`).
+- **Update Notification Backend Channel (`MSyncVer`)**: Added a dedicated lightweight addon-comm version channel across `GUILD`, `PARTY`, `RAID`, and `INSTANCE_CHAT` (with per-channel rate limiting and 2-peer viral relay confirmation) so outdated users are notified when a newer stable release is available. Beta/RC prerelease versions still advertise their own version IDs for visibility but never trigger update notifications on other clients.
+- **Interface Localization & Beta Defaults**: Full UI localization with selectable interface language and localized item names; **Processing** and **Analytics** tabs are now enabled by default while marked `[BETA]` in Settings alongside the opt-in Forever disenchant Beta toggle.
+
+### Changed
+- **Materials & Crafting Choices Breakdown**: Removed row and tier checkboxes in favor of direct **Left-Click** (toggle Craft / Buy) and **Right-Click** (toggle Provide) interactions, with a compact `Craft Tier` / `Buy Tier` button and updated in-window hint text.
+- **Forever Professions Overlay**: Moved **Breakdown** and **+ Craft List** cleanly below the profit/ROI block (removing the unsupported `▼` glyph), and shifted the overlay into the open right column beside `Enchant Target` on Enchanting/Salvage recipes so it never overlaps `RequiredTools` or `Select Item to Enchant`.
+
+### Fixed
+- **Guild Sync Visibility & Peer Discovery**: Fixed Forever playset market identity and peer visibility in Swarm Queue (including surfacing incompatible pre-playset peers as `Update Required (No Realm)` and logging rate-limited `[Market Mismatch]` entries), raised Swarm Queue peer expiry to `420s`, rescheduled busy-suppressed `ADV`/`NADV` broadcasts, added immediate presence pings for newly seen peers, aligned `IsTargetFresher` with `ComputeFreshness`, and added a 300s TTL to `rejectedSessions`.
+- **Blizzard AddOn Settings Buttons**: Fixed **Manage Users**, **Smart Rules**, and tab-visibility toggles in Blizzard AddOn Settings so they work even before `/ms` is opened.
+- **Cross-Profession Recipe Contamination**: Guarded `C_TradeSkillUI` scans against unready data sources (`IsTradeSkillReady`, `IsDataSourceChanging`), linked/guild/NPC trade skills (`IsTradeSkillLinked`, `IsTradeSkillGuild`, `IsNPCCrafting`), Mining/Smelting `GetTradeSkillLine` fallthrough, and foreign-profession recipe IDs (`GetProfessionInfoByRecipeID`), while making complete unfiltered `C_TradeSkillUI` scans self-heal contaminated caches and pruning unlearned professions.
+
 ## [0.9.8-rc2] - 2026-11-27
 
 ### Changed

@@ -372,8 +372,7 @@ end
 -- Profession scan confirmation: a short note on the open profession window.
 -- -------------------------------------------------------------
 local scanToast
-function MarketSync.OnProfessionScanned(professionName, total, added)
-    local label = (professionName == "First Aid (Health)") and "First Aid" or tostring(professionName)
+function MarketSync.RefreshProcessingProfessionPanels()
     for _, p in ipairs(registeredPanels) do
         if p.RefreshProfessionStatus then pcall(p.RefreshProfessionStatus) end
     end
@@ -381,6 +380,11 @@ function MarketSync.OnProfessionScanned(professionName, total, added)
         and MarketSync.ProfessionStatusFrame.Refresh then
         MarketSync.ProfessionStatusFrame:Refresh()
     end
+end
+
+function MarketSync.OnProfessionScanned(professionName, total, added)
+    local label = (professionName == "First Aid (Health)") and "First Aid" or tostring(professionName)
+    MarketSync.RefreshProcessingProfessionPanels()
     if not UIParent then return end
     if not scanToast then
         scanToast = CreateFrame("Frame", "MarketSyncProfessionScanToast", UIParent, "BackdropTemplate")
@@ -492,7 +496,7 @@ function MarketSync.ShowProfessionStatus()
             .. "   |cffffd7003.|r Close it. The row above turns |cff4fd06aReady|r.")
         frame.status = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         frame.status:SetPoint("BOTTOMLEFT", 20, 20)
-        frame.status:SetPoint("RIGHT", frame, "RIGHT", -150, 0)
+        frame.status:SetPoint("RIGHT", frame, "RIGHT", -240, 0)
         frame.status:SetJustifyH("LEFT")
 
         local rescan = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
@@ -506,6 +510,19 @@ function MarketSync.ShowProfessionStatus()
             frame:Refresh()
         end)
         frame.rescanButton = rescan
+
+        local clearBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+        clearBtn:SetSize(88, 22)
+        clearBtn:SetPoint("RIGHT", rescan, "LEFT", -6, 0)
+        clearBtn:SetText("Clear Cache")
+        clearBtn:SetScript("OnClick", function()
+            if MarketSync.ClearKnownCraftingRecipes then
+                MarketSync.ClearKnownCraftingRecipes()
+                frame.status:SetText("|cffffd100Cleared saved recipes. Open each profession to rescan.|r")
+                frame:Refresh()
+            end
+        end)
+        frame.clearButton = clearBtn
 
         function frame:Refresh()
             local entries = {}

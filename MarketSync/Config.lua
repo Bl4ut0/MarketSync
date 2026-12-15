@@ -444,6 +444,12 @@ for _, dp in ipairs(MarketSync.DATA_PREFIXES) do
     MarketSync.RegisterAddonPrefix(dp)
 end
 
+-- Dedicated update-notification backend prefix (GUILD / PARTY / RAID / INSTANCE_CHAT).
+-- Broadcasts each client's addon version so stable releases can notify outdated users
+-- without ever alerting on beta/RC prerelease builds.
+MarketSync.VERSION_PREFIX = "MSyncVer"
+MarketSync.RegisterAddonPrefix(MarketSync.VERSION_PREFIX)
+
 -- ================================================================
 -- DEBUG
 -- ================================================================
@@ -695,7 +701,7 @@ function MarketSync.InitializeDB()
     if MarketSyncDB.EnableTooltipCraftCost == nil then MarketSyncDB.EnableTooltipCraftCost = true end
     if MarketSyncDB.ShowItemsOnOtherCharacters == nil then MarketSyncDB.ShowItemsOnOtherCharacters = true end
     if MarketSyncDB.TooltipModifier == nil then MarketSyncDB.TooltipModifier = "SHIFT" end
-    if MarketSyncDB.EnableProcessingTab == nil then MarketSyncDB.EnableProcessingTab = false end
+    if MarketSyncDB.EnableProcessingTab == nil then MarketSyncDB.EnableProcessingTab = true end
     if MarketSyncDB.EnableAlertsTab == nil then MarketSyncDB.EnableAlertsTab = false end
     if MarketSyncDB.EnableForeverDisenchantBeta == nil then MarketSyncDB.EnableForeverDisenchantBeta = false end
     if MarketSyncDB.EnableAnalyticsTab == nil then MarketSyncDB.EnableAnalyticsTab = true end

@@ -175,17 +175,72 @@ local function GetLocalAddonVersion()
     return MarketSync.GetAddOnMetadata(MarketSync.ADDON_NAME, "Version") or "0.0.0"
 end
 
-local function CompareVersions(v1, v2)
-    local function parse(version)
-        local major, minor, patch = tostring(version or "0"):match("(%d+)%.(%d+)%.?(%d*)")
-        return tonumber(major) or 0, tonumber(minor) or 0, tonumber(patch) or 0
+function MarketSync.IsPrereleaseVersion(version)
+    local raw = tostring(version or ""):match("^%s*(.-)%s*$")
+    if raw == "" then return true end
+    local lower = string.lower(raw)
+    if lower:find("-", 1, true) then return true end
+    if lower:find("beta", 1, true) or lower:find("alpha", 1, true)
+        or lower:find("rc", 1, true) or lower:find("dev", 1, true)
+        or lower:find("pre", 1, true) or lower:find("test", 1, true) then
+        return true
     end
-    local a1, a2, a3 = parse(v1)
-    local b1, b2, b3 = parse(v2)
+    return not raw:match("^%d+%.%d+%.%d+$")
+end
+
+local function ParseVersionParts(version)
+    local raw = tostring(version or ""):match("^%s*(.-)%s*$")
+    local major, minor, patch = raw:match("^(%d+)%.(%d+)%.?(%d*)")
+    local isPre = MarketSync.IsPrereleaseVersion(raw)
+    local preRank, preNum = 4, 0
+    if isPre then
+        local lower = string.lower(raw)
+        if lower:find("rc", 1, true) then
+            preRank = 3
+            preNum = tonumber(lower:match("rc%.?(%d+)")) or 0
+        elseif lower:find("beta", 1, true) then
+            preRank = 2
+            preNum = tonumber(lower:match("beta%.?(%d+)")) or 0
+        elseif lower:find("alpha", 1, true) then
+            preRank = 1
+            preNum = tonumber(lower:match("alpha%.?(%d+)")) or 0
+        else
+            preRank = 0
+            preNum = tonumber(lower:match("%-(%d+)$")) or 0
+        end
+    end
+    return tonumber(major) or 0, tonumber(minor) or 0, tonumber(patch) or 0, preRank, preNum
+end
+
+local function CompareVersions(v1, v2)
+    local a1, a2, a3, ap, an = ParseVersionParts(v1)
+    local b1, b2, b3, bp, bn = ParseVersionParts(v2)
     if a1 ~= b1 then return a1 > b1 and 1 or -1 end
     if a2 ~= b2 then return a2 > b2 and 1 or -1 end
     if a3 ~= b3 then return a3 > b3 and 1 or -1 end
+    if ap ~= bp then return ap > bp and 1 or -1 end
+    if an ~= bn then return an > bn and 1 or -1 end
     return 0
+end
+MarketSync.CompareAddonVersions = CompareVersions
+
+function MarketSync.IsPlausibleStableVersion(candidate, localVersion)
+    if MarketSync.IsPrereleaseVersion(candidate) then return false end
+    local maj, min, pat = tostring(candidate or ""):match("^(%d+)%.(%d+)%.(%d+)$")
+    maj, min, pat = tonumber(maj), tonumber(min), tonumber(pat)
+    if not maj or not min or not pat then return false end
+    if maj > 99 or min > 99 or pat > 999 then return false end
+    local localMaj = ParseVersionParts(localVersion or GetLocalAddonVersion())
+    if maj > localMaj + 1 then return false end
+    return true
+end
+
+function MarketSync.ShouldNotifyAddonUpdate(candidateVersion, localVersion)
+    local target = localVersion or GetLocalAddonVersion()
+    if not MarketSync.IsPlausibleStableVersion(candidateVersion, target) then
+        return false
+    end
+    return CompareVersions(candidateVersion, target) > 0
 end
 
 -- The character's realm, used only for name/realm identity handling. It must
@@ -318,7 +373,7 @@ local function GetMinimumRecentPeerBaseline(scope, requestedRevision)
     local minimum = math.max(0, math.floor(tonumber(requestedRevision) or 0))
     if not census then return minimum end
 
-    local now = time()
+    local now = type(time) == "function" and time() or 0
     for identity, entry in pairs(census) do
         if type(entry) ~= "table" or (now - (tonumber(entry.seenAt) or 0)) > PEER_BASELINE_TTL_SECONDS then
             census[identity] = nil
@@ -405,15 +460,142 @@ function MarketSync.NotePeerSyncVersion(addonVersion, protocolRevision, senderNa
     end
 
 
-    if versionCmp > 0 and protocol == SYNC_PROTOCOL_REVISION
-        and MarketSync.NewerAddonVersionSeen ~= tostring(addonVersion) then
-        MarketSync.NewerAddonVersionSeen = tostring(addonVersion)
-        print(string.format(
-            "|cFFFF8800[MarketSync]|r A newer addon release is available (v%s, seen on %s). Sync remains compatible on protocol %d.",
-            tostring(addonVersion or "unknown"), tostring(senderName or "a guild member"), SYNC_PROTOCOL_REVISION))
+    if MarketSync.ShouldNotifyAddonUpdate(addonVersion, localVersion)
+        and protocol == SYNC_PROTOCOL_REVISION then
+        MarketSync.NotifyStableUpdateAvailable(addonVersion, senderName, "GUILD")
     end
 
     return MarketSync.IsPeerDataCompatible(addonVersion, protocolRevision), versionCmp
+end
+
+-- ================================================================
+-- UPDATE NOTIFICATION BACKEND CHANNEL (MSyncVer)
+-- Broadcasts each client's version across GUILD / PARTY / RAID /
+-- INSTANCE_CHAT so outdated users learn about new stable releases.
+-- Beta/RC prerelease versions are still advertised for visibility,
+-- but receivers NEVER trigger update notifications for prereleases.
+-- ================================================================
+local VERSION_PREFIX = MarketSync.VERSION_PREFIX or "MSyncVer"
+local VERSION_PING_COOLDOWN_SECONDS = 180
+local lastVersionPingByChannel = {}
+local relayedVersionVotes = {}
+MarketSync.PeerVersions = MarketSync.PeerVersions or {}
+
+local function GetLatestKnownStableRelease()
+    local localVer = GetLocalAddonVersion()
+    local best = (not MarketSync.IsPrereleaseVersion(localVer)) and localVer or nil
+    local stored = MarketSyncDB and MarketSyncDB.LatestKnownReleaseVersion
+    if stored and MarketSync.IsPlausibleStableVersion(stored, localVer) then
+        if not best or CompareVersions(stored, best) > 0 then
+            best = stored
+        end
+    end
+    return best
+end
+
+function MarketSync.NotifyStableUpdateAvailable(stableVersion, senderName, channel)
+    local localVersion = GetLocalAddonVersion()
+    if not MarketSync.ShouldNotifyAddonUpdate(stableVersion, localVersion) then
+        return false
+    end
+    local verStr = tostring(stableVersion)
+    if MarketSyncDB then
+        local prev = MarketSyncDB.LatestKnownReleaseVersion
+        if not prev or not MarketSync.IsPlausibleStableVersion(prev, localVersion)
+            or CompareVersions(verStr, prev) > 0 then
+            MarketSyncDB.LatestKnownReleaseVersion = verStr
+        end
+    end
+    if MarketSync.NewerAddonVersionSeen == verStr or MarketSync.UpdateAvailableVersion == verStr then
+        return false
+    end
+    MarketSync.NewerAddonVersionSeen = verStr
+    MarketSync.UpdateAvailableVersion = verStr
+    print(string.format(
+        "|cFFFFD100[MarketSync]|r A new MarketSync release (|cFF00FF00v%s|r) is available (you have v%s). Please update via CurseForge or GitHub.",
+        verStr, tostring(localVersion)))
+    if MarketSync.LogNetworkEvent then
+        MarketSync.LogNetworkEvent(string.format(
+            "|cff00ff00[Update]|r Newer stable release v%s detected via %s (%s). Local: v%s.",
+            verStr, tostring(channel or "MSyncVer"), tostring(senderName or "peer"), tostring(localVersion)))
+    end
+    return true
+end
+
+function MarketSync.HandleVersionChannelMessage(msg, channel, senderName, senderIdentity)
+    if type(msg) ~= "string" or msg == "" then return false end
+    local msgType, peerVersion, peerProtocol, relayedStable = strsplit(";", msg)
+    if msgType ~= "VER" or not peerVersion or peerVersion == "" then
+        return false
+    end
+
+    local peerKey = tostring(senderIdentity or senderName or "Unknown")
+    MarketSync.PeerVersions[peerKey] = peerVersion
+    local localVersion = GetLocalAddonVersion()
+
+    -- 1. Direct stable release advertised by a peer running that release
+    if MarketSync.ShouldNotifyAddonUpdate(peerVersion, localVersion) then
+        MarketSync.NotifyStableUpdateAvailable(peerVersion, senderName, channel)
+    elseif MarketSync.IsPrereleaseVersion(peerVersion) and MarketSync.Debug then
+        MarketSync.Debug(string.format("Version channel: ignoring prerelease v%s from %s (%s)",
+            tostring(peerVersion), tostring(senderName or "peer"), tostring(channel or "")))
+    end
+
+    -- 2. Viral gossip relay: require 2 distinct senders to confirm a relayed stable version
+    if relayedStable and relayedStable ~= "" and relayedStable ~= peerVersion
+        and MarketSync.ShouldNotifyAddonUpdate(relayedStable, localVersion) then
+        local votes = relayedVersionVotes[relayedStable]
+        if not votes then
+            votes = {}
+            relayedVersionVotes[relayedStable] = votes
+        end
+        votes[peerKey] = true
+        local count = 0
+        for _ in pairs(votes) do count = count + 1 end
+        if count >= 2 then
+            MarketSync.NotifyStableUpdateAvailable(relayedStable, senderName, tostring(channel or "MSyncVer") .. " relay")
+        end
+    end
+
+    return true
+end
+
+function MarketSync.BroadcastVersionPing(targetChannel, force)
+    local now = (type(GetTime) == "function" and GetTime()) or 0
+    local channels = {}
+    if targetChannel then
+        channels[1] = targetChannel
+    else
+        if type(IsInGuild) == "function" and IsInGuild() then
+            channels[#channels + 1] = "GUILD"
+        end
+        local inInstanceGroup = type(IsInGroup) == "function" and LE_PARTY_CATEGORY_INSTANCE
+            and IsInGroup(LE_PARTY_CATEGORY_INSTANCE)
+        if inInstanceGroup then
+            channels[#channels + 1] = "INSTANCE_CHAT"
+        elseif type(IsInRaid) == "function" and IsInRaid() then
+            channels[#channels + 1] = "RAID"
+        elseif type(IsInGroup) == "function" and IsInGroup() then
+            channels[#channels + 1] = "PARTY"
+        end
+    end
+    if #channels == 0 then return 0 end
+
+    local localVersion = GetLocalAddonVersion()
+    local knownStable = GetLatestKnownStableRelease() or ""
+    local payload = string.format("VER;%s;%d;%s", localVersion, SYNC_PROTOCOL_REVISION, knownStable)
+    local sent = 0
+    for _, ch in ipairs(channels) do
+        local lastAt = lastVersionPingByChannel[ch]
+        if force or not lastAt or (now - lastAt) >= VERSION_PING_COOLDOWN_SECONDS then
+            local ok = SendAddonMessage(VERSION_PREFIX, payload, ch)
+            if ok ~= false then
+                lastVersionPingByChannel[ch] = now
+                sent = sent + 1
+            end
+        end
+    end
+    return sent
 end
 
 function MarketSync.CanParticipateInData(scope)
@@ -1056,7 +1238,7 @@ local ownPrefixes = {}
 local function IsOwnPrefix(prefix)
     local cached = ownPrefixes[prefix]
     if cached ~= nil then return cached end
-    local own = prefix == PREFIX
+    local own = (prefix == PREFIX or prefix == VERSION_PREFIX)
     for _, dataPrefix in ipairs(DATA_PREFIXES or {}) do if prefix == dataPrefix then own = true end end
     ownPrefixes[prefix] = own
     return own
@@ -1777,12 +1959,13 @@ MarketSync.PullQueue = {}
 
 function MarketSync.SendAdvertisement()
     if not MarketSync.CanSync() then return end
-    -- Suppress ADV while actively receiving or waiting for data
+    -- Suppress ADV while actively receiving or waiting for data, and retry once idle
     if MarketSync.IsSyncBusy and MarketSync.IsSyncBusy() then
-        Debug("ADV suppressed: sync session is active")
+        Debug("ADV deferred: sync session is active")
+        RetryAdvertisement("M", 20)
         return
     end
-    local now = time()
+    local now = type(time) == "function" and time() or GetTxClock()
     if MarketSync.IsAuctionHouseOpen then pendingAdvertisements.M = true; return end
     local remaining = MIN_ADV_INTERVAL_SECONDS - (now - (lastAdvertisementAt or 0))
     if remaining > 0 then RetryAdvertisement("M", remaining + 0.1); return end
@@ -1818,12 +2001,13 @@ end
 
 function MarketSync.SendNeutralAdvertisement()
     if not MarketSync.CanSync() then return end
-    -- Suppress NADV while actively receiving or waiting for data
+    -- Suppress NADV while actively receiving or waiting for data, and retry once idle
     if MarketSync.IsSyncBusy and MarketSync.IsSyncBusy() then
-        Debug("NADV suppressed: sync session is active")
+        Debug("NADV deferred: sync session is active")
+        RetryAdvertisement("N", 20)
         return
     end
-    local now = time()
+    local now = type(time) == "function" and time() or GetTxClock()
     if MarketSync.IsAuctionHouseOpen then pendingAdvertisements.N = true; return end
     local remaining = MIN_ADV_INTERVAL_SECONDS - (now - (lastNeutralAdvertisementAt or 0))
     if remaining > 0 then RetryAdvertisement("N", remaining + 0.1); return end
@@ -1851,6 +2035,24 @@ function MarketSync.SendNeutralAdvertisement()
             "Outgoing |cff00ccff[NADV]|r queued (Day %d, %d items, TSF %d, v%s/p%d, %s).",
             myLatestNeutralScanDay, myRecentNeutralItemCount, scanTime, GetLocalAddonVersion(), SYNC_PROTOCOL_REVISION, status))
     end
+end
+
+-- When a guildmate logs in and announces themselves, reply once with a small
+-- jittered ADV if we haven't advertised recently (60s cooldown) so newcomers
+-- discover online peers quickly without waiting up to 5.5 minutes.
+function MarketSync.RequestPresenceAdvertisement(scope)
+    scope = scope == "N" and "N" or "M"
+    if not MarketSync.CanSync() then return false end
+    if MarketSync.IsSyncBusy and MarketSync.IsSyncBusy() then return false end
+    if MarketSync.IsAuctionHouseOpen then return false end
+    if MarketSync.HasSyncMarket and not MarketSync.HasSyncMarket() then return false end
+    if advertisementRetries[scope] then return false end
+    local now = type(time) == "function" and time() or GetTxClock()
+    local lastAt = scope == "N" and (lastNeutralAdvertisementAt or 0) or (lastAdvertisementAt or 0)
+    if (now - lastAt) < 60 then return false end
+    local delay = 2 + (math.random() * 8)
+    RetryAdvertisement(scope, delay)
+    return true
 end
 
 local function HashIdentity(identity)

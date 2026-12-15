@@ -117,16 +117,43 @@ function MarketSync.SearchInAuctionHouse(itemOrName)
 end
 
 function MarketSync.OpenCraftListForRecipe(recipeOrItemID)
-    if not MarketSync.MainFrame then return false end
     if MarketSync.RefreshKnownCraftingRecipes then MarketSync.RefreshKnownCraftingRecipes() end
-    if not MarketSync.MainFrame:IsShown() then MarketSync.MainFrame:Show() end
-    local host = AuctionHouseFrame or AuctionFrame or MarketSync.MainFrame
+    local ahShown = (AuctionHouseFrame and AuctionHouseFrame:IsShown())
+        or (AuctionFrame and AuctionFrame:IsShown())
+    local mainShown = MarketSync.MainFrame and MarketSync.MainFrame:IsShown()
+    local host = (ahShown and (AuctionHouseFrame or AuctionFrame))
+        or (mainShown and MarketSync.MainFrame)
+        or UIParent
     if MarketSync.CreateAHSidecar then MarketSync.CreateAHSidecar(host) end
-    if not Sidecar.ShowForMain then return false end
-    Sidecar.ShowForMain("craft")
+    if ahShown and Sidecar.SetVisibleForAH and Sidecar.SetExpanded then
+        Sidecar.SetVisibleForAH(true)
+        Sidecar.SetExpanded(true)
+        if Sidecar.SetMode then Sidecar.SetMode("craft") end
+    elseif mainShown and Sidecar.ShowForMain then
+        Sidecar.ShowForMain("craft")
+    elseif Sidecar.ShowFloating then
+        Sidecar.ShowFloating("craft")
+    elseif Sidecar.ShowForMain then
+        Sidecar.ShowForMain("craft")
+    else
+        return false
+    end
     if recipeOrItemID and Sidecar.AddCraftRecipe then
-        local ok, reason = Sidecar.AddCraftRecipe(recipeOrItemID)
-        if not ok then print("|cffff4444[MarketSync]|r " .. tostring(reason)) end
+        local ok, reason, qty, listName = Sidecar.AddCraftRecipe(recipeOrItemID, nil, { increment = true, expand = true })
+        if not ok then
+            print("|cffff4444[MarketSync]|r " .. tostring(reason))
+        else
+            local itemName = (type(recipeOrItemID) == "table" and recipeOrItemID.name)
+                or (tonumber(recipeOrItemID) and SafeGetItemInfo(tonumber(recipeOrItemID)))
+                or tostring(recipeOrItemID)
+            if (tonumber(qty) or 1) > 1 then
+                print(string.format("|cff00ff00[MarketSync]|r Updated %s (x%d) in Craft list '%s'.",
+                    tostring(itemName), tonumber(qty) or 1, tostring(listName or "Crafts")))
+            else
+                print(string.format("|cff00ff00[MarketSync]|r Added %s to Craft list '%s'.",
+                    tostring(itemName), tostring(listName or "Crafts")))
+            end
+        end
         return ok
     end
     return true
@@ -594,12 +621,20 @@ function MarketSync.CreateAHSidecar(parent)
         if pos and pos.point then
             frame:SetPoint(pos.point, UIParent, pos.relativePoint or pos.point, pos.x or 0, pos.y or 0)
         else
-            frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+            local profAnchor = (ProfessionsFrame and ProfessionsFrame:IsShown() and ProfessionsFrame)
+                or (TradeSkillFrame and TradeSkillFrame:IsShown() and TradeSkillFrame)
+                or nil
+            if profAnchor then
+                frame:SetPoint("TOPLEFT", profAnchor, "TOPRIGHT", 6, 0)
+            else
+                frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+            end
         end
         frame:SetFrameStrata("MEDIUM")
         if frame.SetToplevel then frame:SetToplevel(true) end
         if frame.SetClampedToScreen then frame:SetClampedToScreen(true) end
         frame:Show()
+        if frame.Raise then frame:Raise() end
         if MarketSync.EnsureFrameOnScreen then MarketSync.EnsureFrameOnScreen(frame) end
         toggleBtn:Hide()
         -- The docking tab on the MarketSync window stays available while floating.
@@ -607,6 +642,7 @@ function MarketSync.CreateAHSidecar(parent)
         if Sidecar.PopButton then Sidecar.PopButton:SetText("Dock") end
         SetMode(mode or Sidecar.currentMode or "lists")
     end
+    Sidecar.SetMode = SetMode
 
     -- Attaches a floating panel back to the Auction House or the MarketSync window.
     -- With neither open it stays floating.
@@ -699,14 +735,8 @@ function MarketSync.CreateAHSidecar(parent)
     -- CRAFT LISTS: saved recipes and their reagent checklist
     -- ================================================================
     local currentCraftList = "Crafts"
-    local craftLabel = craftContainer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    craftLabel:SetPoint("TOPLEFT", 6, -3)
-    craftLabel:SetText("Craft list:")
-    local craftDropdown = CreateFrame("Button", nil, craftContainer, "UIPanelButtonTemplate")
-    craftDropdown:SetSize(160, 22)
-    craftDropdown:SetPoint("TOPLEFT", 4, -19)
-    local craftMenu = CreateFrame("Frame", "MarketSyncSidecarCraftDropdown", craftContainer, "UIDropDownMenuTemplate")
-    craftMenu:Hide()
+    local craftSummaryText = ""
+
     local function GetCraftList()
         for _, list in ipairs(MarketSync.ListProcessingCraftSets and MarketSync.ListProcessingCraftSets() or {}) do
             if list.name == currentCraftList then return list end
@@ -715,11 +745,41 @@ function MarketSync.CreateAHSidecar(parent)
             selectedBuys = {}, quantities = {}, recipes = {} }
     end
     function Sidecar.GetActiveCraftListName() return currentCraftList end
+
+    local craftControlBar = CreateFrame("Frame", nil, craftContainer)
+    craftControlBar:SetPoint("TOPLEFT", 0, 0)
+    craftControlBar:SetPoint("TOPRIGHT", 0, 0)
+    craftControlBar:SetHeight(27)
+
+    local craftActionsBtn = CreateFrame("Button", "MarketSyncSidecarCraftActions", craftControlBar, "UIPanelButtonTemplate")
+    craftActionsBtn:SetSize(84, 25)
+    craftActionsBtn:SetPoint("RIGHT", craftControlBar, "RIGHT", -1, 0)
+    craftActionsBtn:SetText("Actions v")
+
+    local craftScanBtn = CreateFrame("Button", "MarketSyncSidecarCraftScan", craftControlBar, "UIPanelButtonTemplate")
+    craftScanBtn:SetSize(58, 25)
+    craftScanBtn:SetPoint("RIGHT", craftActionsBtn, "LEFT", -6, 0)
+    craftScanBtn:SetText("Scan")
+
+    local craftDropdown = CreateFrame("Button", "MarketSyncSidecarCraftPicker", craftControlBar, "UIPanelButtonTemplate")
+    craftDropdown:SetHeight(25)
+    craftDropdown:SetPoint("LEFT", craftControlBar, "LEFT", 1, 0)
+    craftDropdown:SetPoint("RIGHT", craftScanBtn, "LEFT", -6, 0)
+    local craftPickerText = craftDropdown.GetFontString and craftDropdown:GetFontString()
+    if craftPickerText then
+        craftPickerText:SetWidth(SIDECAR_WIDTH - 182)
+        craftPickerText:SetWordWrap(false)
+    end
+
+    local craftMenu = CreateFrame("Frame", "MarketSyncSidecarCraftDropdown", craftControlBar, "UIDropDownMenuTemplate")
+    craftMenu:Hide()
     local function RefreshCraftDropdown()
         craftDropdown:SetText(currentCraftList .. "  |cFFFFD100v|r")
     end
     UIDropDownMenu_Initialize(craftMenu, function(self, level)
-        for _, list in ipairs(MarketSync.ListProcessingCraftSets and MarketSync.ListProcessingCraftSets() or {}) do
+        local lists = MarketSync.ListProcessingCraftSets and MarketSync.ListProcessingCraftSets() or {}
+        if #lists == 0 then lists = { { name = "Crafts" } } end
+        for _, list in ipairs(lists) do
             local name = list.name
             local opt = UIDropDownMenu_CreateInfo()
             opt.text = name
@@ -735,19 +795,26 @@ function MarketSync.CreateAHSidecar(parent)
     craftDropdown:SetScript("OnClick", function()
         ToggleDropDownMenu(1, nil, craftMenu, craftDropdown, 0, 0)
     end)
+    craftDropdown:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Craft List: " .. tostring(currentCraftList), 1, 0.82, 0)
+        if craftSummaryText ~= "" then
+            GameTooltip:AddLine(craftSummaryText, 0.85, 0.85, 0.85)
+        end
+        GameTooltip:AddLine("Click to switch Craft lists.", 0.7, 0.7, 0.7)
+        GameTooltip:Show()
+    end)
+    craftDropdown:SetScript("OnLeave", function() GameTooltip:Hide() end)
     RefreshCraftDropdown()
 
-    local craftNew = CreateFrame("Button", nil, craftContainer, "UIPanelButtonTemplate")
-    craftNew:SetSize(62, 22)
-    craftNew:SetPoint("LEFT", craftDropdown, "RIGHT", 4, 0)
-    craftNew:SetText("+ New")
-    craftNew:SetScript("OnClick", function()
+    local function PromptNewCraftList()
         StaticPopupDialogs["MARKETSYNC_SIDECAR_NEW_CRAFT_LIST"] = {
             text = "Enter name for new Craft List:", button1 = "Create", button2 = "Cancel",
             hasEditBox = true, timeout = 0, whileDead = true, hideOnEscape = true,
             OnAccept = function(self)
                 local box = self.editBox or self.EditBox or (self.GetName and _G[self:GetName() .. "EditBox"])
                 local name = box and box:GetText()
+                name = name and name:match("^%s*(.-)%s*$")
                 if name and name ~= "" and MarketSync.UpsertProcessingCraftSet then
                     local saved = MarketSync.UpsertProcessingCraftSet(name, {})
                     if saved then
@@ -759,12 +826,9 @@ function MarketSync.CreateAHSidecar(parent)
             end,
         }
         StaticPopup_Show("MARKETSYNC_SIDECAR_NEW_CRAFT_LIST")
-    end)
-    local craftDelete = CreateFrame("Button", nil, craftContainer, "UIPanelButtonTemplate")
-    craftDelete:SetSize(52, 22)
-    craftDelete:SetPoint("LEFT", craftNew, "RIGHT", 4, 0)
-    craftDelete:SetText("Delete")
-    craftDelete:SetScript("OnClick", function()
+    end
+
+    local function DeleteActiveCraftList()
         if MarketSync.DeleteProcessingCraftSet then
             MarketSync.DeleteProcessingCraftSet(currentCraftList)
             local lists = MarketSync.ListProcessingCraftSets and MarketSync.ListProcessingCraftSets() or {}
@@ -772,18 +836,55 @@ function MarketSync.CreateAHSidecar(parent)
             RefreshCraftDropdown()
             Sidecar.UpdateCraftView()
         end
+    end
+
+    local craftInset = MarketSync.CreateModernInset(craftContainer)
+    craftInset:SetPoint("TOPLEFT", craftControlBar, "BOTTOMLEFT", 0, -5)
+    craftInset:SetPoint("BOTTOMRIGHT", 0, 0)
+
+    local craftScroll = CreateFrame("ScrollFrame", "MarketSyncSidecarCraftScroll", craftInset,
+        "UIPanelScrollFrameTemplate")
+    craftScroll:SetPoint("TOPLEFT", 4, -5)
+    craftScroll:SetPoint("BOTTOMRIGHT", -22, 5)
+    if MarketSync.SkinModernScrollBar then MarketSync.SkinModernScrollBar(craftScroll) end
+    local craftRowsFrame = CreateFrame("Frame", nil, craftScroll)
+    craftRowsFrame:SetSize(SIDECAR_WIDTH - 38, 1)
+    craftScroll:SetScrollChild(craftRowsFrame)
+    craftScroll:HookScript("OnSizeChanged", function(_, width)
+        if width and width > 0 then craftRowsFrame:SetWidth(width) end
     end)
 
-    local craftHint = craftContainer:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    craftHint:SetPoint("TOPLEFT", 7, -49)
-    craftHint:SetPoint("RIGHT", craftContainer, "RIGHT", -7, 0)
-    craftHint:SetJustifyH("LEFT")
-    craftHint:SetText("Left check = Craft; Buy check = purchase, else provide.")
-    local craftSearch = CreateFrame("Button", nil, craftContainer, "UIPanelButtonTemplate")
-    craftSearch:SetSize(145, 21)
-    craftSearch:SetPoint("TOPLEFT", 8, -69)
-    craftSearch:SetText("Scan Buy Materials")
-    craftSearch:SetScript("OnClick", function()
+    local craftEmptyText = craftInset:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    craftEmptyText:SetPoint("CENTER")
+    craftEmptyText:SetText("No recipes in this list.\nDrop a crafted item or recipe here\nor use Actions > Add Craft.")
+
+    local craftRows = {}
+    local collapsedCraftNodes = {}
+    local function GetCollapsedMap(listName)
+        local key = listName or currentCraftList or "Crafts"
+        if not collapsedCraftNodes[key] then collapsedCraftNodes[key] = {} end
+        return collapsedCraftNodes[key]
+    end
+    local function CraftItemDetails(id)
+        local name, link, quality, _, _, _, _, _, _, icon = SafeGetItemInfo(id)
+        local cached = MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[id]
+        name = name or (cached and cached.n) or ("Item " .. tostring(id))
+        quality = quality or (cached and cached.r)
+        if not icon then
+            if MarketSync.GetItemIcon then icon = MarketSync.GetItemIcon(id) end
+            if not icon and MarketSync.GetItemInfoInstant then
+                icon = select(5, MarketSync.GetItemInfoInstant(id))
+            end
+            icon = icon or (cached and cached.ic) or 134400
+        end
+        link = link or ("item:" .. tostring(id))
+        return name, link, quality, icon
+    end
+    local function RunCraftBuyScan()
+        if MarketSync.Scanner and MarketSync.Scanner.Active then
+            MarketSync.Scanner.Cancel("User stopped scan")
+            return
+        end
         local plan = MarketSync.BuildCraftPurchasePlan(GetCraftList())
         local ids = {}
         for id, buy in pairs(plan.buys) do
@@ -797,75 +898,405 @@ function MarketSync.CreateAHSidecar(parent)
         elseif MarketSync.Scanner and MarketSync.Scanner.StartScan then
             MarketSync.Scanner.StartScan(ids, "Craft list: " .. currentCraftList)
         end
-    end)
-    local craftExport = CreateFrame("Button", nil, craftContainer, "UIPanelButtonTemplate")
-    craftExport:SetSize(145, 21)
-    craftExport:SetPoint("LEFT", craftSearch, "RIGHT", 4, 0)
-    craftExport:SetText("Copy to Shopping")
-    craftExport:SetScript("OnClick", function()
+    end
+    local function RunCraftExportToShopping()
         local ok, countOrReason, name = MarketSync.ExportCraftPurchasesToShoppingList(GetCraftList())
         if ok then
             print(string.format("|cff00ff00[MarketSync]|r %d material types exported to Shopping list: %s", countOrReason, name))
         else
             print("|cffff4444[MarketSync]|r " .. tostring(countOrReason))
         end
+    end
+
+    craftScanBtn:SetScript("OnClick", RunCraftBuyScan)
+    craftScanBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        if MarketSync.Scanner and MarketSync.Scanner.Active then
+            GameTooltip:SetText("Stop Scan", 1, 0.82, 0)
+            GameTooltip:AddLine("Click to stop the active Auction House scan.", 0.85, 0.85, 0.85, true)
+        else
+            GameTooltip:SetText("Scan Buy Materials", 1, 0.82, 0)
+            if craftSummaryText ~= "" then
+                GameTooltip:AddLine(craftSummaryText, 0.9, 0.9, 0.9)
+            end
+            GameTooltip:AddLine("Scan all Auction House materials marked Buy in " .. tostring(currentCraftList) .. ".", 0.8, 0.8, 0.8, true)
+        end
+        GameTooltip:Show()
     end)
-    local craftAdd = CreateFrame("EditBox", nil, craftContainer, "InputBoxTemplate")
-    craftAdd:SetSize(296, 20)
-    craftAdd:SetPoint("TOPLEFT", 8, -95)
-    craftAdd:SetAutoFocus(false)
-    craftAdd:SetText("Item ID or link...")
-    craftAdd:SetScript("OnEditFocusGained", function(self)
-        if self:GetText() == "Item ID or link..." then self:SetText("") end
+    craftScanBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    -- Live-search Craft Recipe Picker popup (triggered via Actions > Add Craft...)
+    local craftPickerFrame = nil
+    local function FallbackSearchCraftables(query, maxResults)
+        maxResults = maxResults or 60
+        local lower = string.lower(tostring(query or ""):match("^%s*(.-)%s*$"))
+        local numericID = tonumber((tostring(query or ""):match("item:(%d+)")) or query)
+        local byID = {}
+        local function Add(recipe, prof)
+            local id = type(recipe) == "table" and tonumber(recipe.outputItemID)
+            if not id or id <= 0 or byID[id] then return end
+            local nm = recipe.name or CraftItemDetails(id)
+            byID[id] = { itemID = id, name = nm, lowerName = string.lower(nm), profession = prof or "Craft", recipe = recipe }
+        end
+        if type(MarketSync.IntermediateRecipes) == "table" then
+            for _, r in pairs(MarketSync.IntermediateRecipes) do Add(r, "Intermediate") end
+        end
+        if type(MarketSync.CraftingData) == "table" then
+            for pName, list in pairs(MarketSync.CraftingData) do
+                if type(list) == "table" then
+                    for _, r in ipairs(list) do Add(r, pName) end
+                end
+            end
+        end
+        local out = {}
+        for _, e in pairs(byID) do
+            if lower == "" or (numericID and e.itemID == numericID)
+                or e.lowerName:find(lower, 1, true)
+                or string.lower(e.profession):find(lower, 1, true) then
+                out[#out + 1] = e
+            end
+        end
+        table.sort(out, function(a, b) return a.lowerName < b.lowerName end)
+        if #out > maxResults then
+            local t = {}
+            for i = 1, maxResults do t[i] = out[i] end
+            return t, #out
+        end
+        return out, #out
+    end
+
+    local function ShowCraftPicker()
+        if not craftPickerFrame then
+            local p = MarketSync.Theme.CreateStandardWindow("MarketSyncSidecarCraftPickerFrame",
+                "Add Craft Recipe", 340, 390, "Interface\\Icons\\Trade_BlackSmithing", true)
+            if UISpecialFrames then table.insert(UISpecialFrames, "MarketSyncSidecarCraftPickerFrame") end
+            p:SetFrameStrata("DIALOG")
+            if p.SetToplevel then p:SetToplevel(true) end
+            if p.SetClampedToScreen then p:SetClampedToScreen(true) end
+
+            local headerSub = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            headerSub:SetPoint("LEFT", p, "TOPLEFT", p._marketSyncCompactLegacyArt and 68 or 64, -46)
+            headerSub:SetPoint("RIGHT", p, "TOPRIGHT", -16, -46)
+            headerSub:SetJustifyH("LEFT")
+            if headerSub.SetWordWrap then headerSub:SetWordWrap(false) end
+            p.headerSub = headerSub
+
+            local searchBox = CreateFrame("EditBox", "MarketSyncSidecarCraftPickerSearch", p, "InputBoxTemplate")
+            searchBox:SetHeight(22)
+            searchBox:SetPoint("TOPLEFT", p, "TOPLEFT", 18, -66)
+            searchBox:SetPoint("TOPRIGHT", p, "TOPRIGHT", -16, -66)
+            searchBox:SetAutoFocus(false)
+            p.searchBox = searchBox
+
+            local placeholder = searchBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            placeholder:SetPoint("LEFT", searchBox, "LEFT", 4, 0)
+            placeholder:SetText("Search recipe name, profession, or item ID...")
+            p.placeholder = placeholder
+
+            local statusText = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            statusText:SetPoint("TOPLEFT", searchBox, "BOTTOMLEFT", -2, -6)
+            statusText:SetPoint("TOPRIGHT", searchBox, "BOTTOMRIGHT", 2, -6)
+            statusText:SetJustifyH("LEFT")
+            if statusText.SetWordWrap then statusText:SetWordWrap(false) end
+            p.statusText = statusText
+
+            local inset = MarketSync.CreateModernInset(p)
+            inset:SetPoint("TOPLEFT", statusText, "BOTTOMLEFT", -4, -6)
+            inset:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -12, 12)
+            p.inset = inset
+
+            local scroll = CreateFrame("ScrollFrame", "MarketSyncSidecarCraftPickerScroll", inset, "UIPanelScrollFrameTemplate")
+            scroll:SetPoint("TOPLEFT", 4, -5)
+            scroll:SetPoint("BOTTOMRIGHT", -22, 5)
+            if MarketSync.SkinModernScrollBar then MarketSync.SkinModernScrollBar(scroll) end
+            local content = CreateFrame("Frame", nil, scroll)
+            content:SetSize(288, 1)
+            scroll:SetScrollChild(content)
+            scroll:HookScript("OnSizeChanged", function(_, w)
+                if w and w > 0 then content:SetWidth(w) end
+            end)
+            p.scroll = scroll
+            p.content = content
+
+            local emptyText = inset:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            emptyText:SetPoint("CENTER")
+            emptyText:SetText("No matching recipes found.\nOpen a profession window to scan more recipes.")
+            emptyText:Hide()
+            p.emptyText = emptyText
+
+            p.rows = {}
+            p.results = {}
+
+            local function AddPickedEntry(entry, openBreakdown)
+                if not entry then return end
+                local ok, reason, qty, listName = Sidecar.AddCraftRecipe(entry.recipe or entry.itemID,
+                    currentCraftList, { increment = true, expand = true })
+                if ok then
+                    p.statusText:SetText(string.format("|cff00ff00Added %s (x%d) to %s|r",
+                        tostring(entry.name or ("Item #" .. tostring(entry.itemID))),
+                        tonumber(qty) or 1, tostring(listName or currentCraftList)))
+                    if openBreakdown and MarketSync.OpenCraftingTree then
+                        local latest = GetCraftList()
+                        local rec = entry.recipe or (MarketSync.GetRecipeForOutput and MarketSync.GetRecipeForOutput(entry.itemID))
+                        if rec then MarketSync.OpenCraftingTree(rec, frame, latest) end
+                    end
+                else
+                    p.statusText:SetText("|cffff4444" .. tostring(reason or "Unable to add recipe.") .. "|r")
+                end
+            end
+
+            function p:RefreshResults(preserveStatus)
+                local query = searchBox:GetText() or ""
+                placeholder:SetShown(query == "")
+                local finder = MarketSync.SearchCraftableRecipes or FallbackSearchCraftables
+                local results, total = finder(query, 60)
+                results = results or {}
+                total = total or #results
+                p.results = results
+
+                if not preserveStatus then
+                    if total == 0 then
+                        statusText:SetText("0 matching recipes.")
+                    elseif total > #results then
+                        statusText:SetText(string.format("Showing %d of %d recipes — click to add to %s",
+                            #results, total, tostring(currentCraftList)))
+                    else
+                        statusText:SetText(string.format("%d matching recipes — click to add to %s",
+                            #results, tostring(currentCraftList)))
+                    end
+                end
+                emptyText:SetShown(#results == 0)
+
+                local rowH = 26
+                for i = 1, math.max(#results, #p.rows) do
+                    local entry = results[i]
+                    local row = p.rows[i]
+                    if entry then
+                        if not row then
+                            row = CreateFrame("Button", nil, content, "BackdropTemplate")
+                            row:SetHeight(rowH)
+                            row:SetBackdrop({
+                                bgFile = "Interface\\Buttons\\WHITE8X8",
+                                edgeFile = "Interface\\Buttons\\WHITE8X8",
+                                edgeSize = 1,
+                                insets = { left = 0, right = 0, top = 0, bottom = 0 },
+                            })
+                            local hl = row:CreateTexture(nil, "HIGHLIGHT")
+                            hl:SetAllPoints(row)
+                            hl:SetTexture("Interface\\Buttons\\UI-Listbox-Highlight")
+                            if hl.SetBlendMode then hl:SetBlendMode("ADD") end
+                            if hl.SetAlpha then hl:SetAlpha(0.25) end
+                            row.hl = hl
+
+                            row.icon = row:CreateTexture(nil, "ARTWORK")
+                            row.icon:SetSize(20, 20)
+                            row.icon:SetPoint("LEFT", 4, 0)
+                            if row.icon.SetTexCoord then row.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+
+                            row.profText = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+                            row.profText:SetPoint("RIGHT", -6, 0)
+                            row.profText:SetJustifyH("RIGHT")
+                            if row.profText.SetWordWrap then row.profText:SetWordWrap(false) end
+
+                            row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                            row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+                            row.name:SetPoint("RIGHT", row.profText, "LEFT", -6, 0)
+                            row.name:SetJustifyH("LEFT")
+                            if row.name.SetWordWrap then row.name:SetWordWrap(false) end
+
+                            p.rows[i] = row
+                        end
+                        row:ClearAllPoints()
+                        row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * rowH)
+                        row:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, -(i - 1) * rowH)
+                        row:SetBackdropColor(MarketSync.GetThemeColor(i % 2 == 0 and "rowEven" or "rowOdd"))
+                        row:SetBackdropBorderColor(0, 0, 0, 0)
+
+                        local itemName, itemLink, quality, itemIcon = CraftItemDetails(entry.itemID)
+                        local displayName = (entry.name and entry.name ~= "") and entry.name or itemName
+                        row.icon:SetTexture(itemIcon)
+                        local qColor = ITEM_QUALITY_COLORS and quality and ITEM_QUALITY_COLORS[quality]
+                        if qColor and qColor.hex then
+                            row.name:SetText(qColor.hex .. displayName .. "|r")
+                        else
+                            row.name:SetText(displayName)
+                        end
+                        local profColor = entry.known and "|cff66dd88" or "|cff999999"
+                        row.profText:SetText(profColor .. tostring(entry.profession or "Craft") .. "|r")
+
+                        row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+                        row:SetScript("OnClick", function(_, mouseButton)
+                            AddPickedEntry(entry, mouseButton == "RightButton")
+                        end)
+                        row:SetScript("OnEnter", function(btn)
+                            GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
+                            if itemLink and GameTooltip.SetHyperlink then
+                                pcall(GameTooltip.SetHyperlink, GameTooltip, itemLink)
+                            else
+                                GameTooltip:SetText(displayName, 1, 1, 1)
+                            end
+                            GameTooltip:AddLine(" ")
+                            GameTooltip:AddLine(string.format("%s%s|r",
+                                entry.known and "|cff66dd88Known · " or "|cffaaaaaaCatalog · ",
+                                tostring(entry.profession or "Craft")), 0.85, 0.85, 0.85)
+                            GameTooltip:AddLine("|cff00ff00Left-Click|r: Add to " .. tostring(currentCraftList), 0.85, 0.85, 0.85)
+                            GameTooltip:AddLine("|cffffd100Right-Click|r: Add & Open Craft Breakdown", 0.85, 0.85, 0.85)
+                            GameTooltip:Show()
+                        end)
+                        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+                        row.entry = entry
+                        row:Show()
+                    elseif row then
+                        row:Hide()
+                    end
+                end
+                content:SetHeight(math.max(1, #results * rowH))
+                if scroll.SetVerticalScroll then scroll:SetVerticalScroll(0) end
+                if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
+            end
+
+            searchBox:SetScript("OnTextChanged", function() p:RefreshResults() end)
+            searchBox:SetScript("OnEnterPressed", function(self)
+                if p.results[1] then
+                    AddPickedEntry(p.results[1], false)
+                else
+                    local text = self:GetText() or ""
+                    if text:match("%S") then
+                        local ok, reason, qty, listName = Sidecar.AddCraftRecipe(text, currentCraftList,
+                            { increment = true, expand = true })
+                        if ok then
+                            p.statusText:SetText(string.format("|cff00ff00Added to %s (x%d)|r",
+                                tostring(listName or currentCraftList), tonumber(qty) or 1))
+                        else
+                            p.statusText:SetText("|cffff4444" .. tostring(reason) .. "|r")
+                        end
+                    end
+                end
+                self:ClearFocus()
+            end)
+            searchBox:SetScript("OnEscapePressed", function(self)
+                self:ClearFocus()
+                p:Hide()
+            end)
+
+            craftPickerFrame = p
+        end
+
+        if craftPickerFrame.headerSub then
+            craftPickerFrame.headerSub:SetText("|cffffd700List:|r " .. tostring(currentCraftList))
+        end
+        craftPickerFrame:ClearAllPoints()
+        craftPickerFrame:SetPoint("TOPLEFT", frame, "TOPRIGHT", 6, 0)
+        craftPickerFrame:Show()
+        if craftPickerFrame.Raise then craftPickerFrame:Raise() end
+        if MarketSync.EnsureFrameOnScreen then MarketSync.EnsureFrameOnScreen(craftPickerFrame) end
+        craftPickerFrame.searchBox:SetText("")
+        craftPickerFrame:RefreshResults()
+        if craftPickerFrame.searchBox.SetFocus then craftPickerFrame.searchBox:SetFocus() end
+        return craftPickerFrame
+    end
+    Sidecar.ShowCraftPicker = ShowCraftPicker
+    MarketSync.ShowCraftSearchPicker = ShowCraftPicker
+
+    local craftActionsMenu = CreateFrame("Frame", "MarketSyncSidecarCraftActionsMenu", craftControlBar, "UIDropDownMenuTemplate")
+    craftActionsMenu:Hide()
+    UIDropDownMenu_Initialize(craftActionsMenu, function(_, level)
+        if level ~= 1 then return end
+        local list = GetCraftList()
+        local hasItems = #(list.itemIDs or {}) > 0
+        local allLists = MarketSync.ListProcessingCraftSets and MarketSync.ListProcessingCraftSets() or {}
+        local canDelete = MarketSync.DeleteProcessingCraftSet and (#allLists > 1 or currentCraftList ~= "Crafts")
+
+        local function AddAction(label, callback, disabled)
+            local info = UIDropDownMenu_CreateInfo()
+            info.text = label
+            info.notCheckable = true
+            info.disabled = disabled
+            info.func = function()
+                if disabled then return end
+                if CloseDropDownMenus then CloseDropDownMenus() end
+                callback()
+            end
+            UIDropDownMenu_AddButton(info, level)
+        end
+
+        AddAction("Add Craft...", ShowCraftPicker, false)
+        AddAction("Copy to Shopping", RunCraftExportToShopping, not hasItems)
+        AddAction("Open Craft Manager", function()
+            if MarketSync.OpenCraftManager then MarketSync.OpenCraftManager() end
+        end, not MarketSync.OpenCraftManager)
+        AddAction("New List...", PromptNewCraftList, not MarketSync.UpsertProcessingCraftSet)
+        AddAction("Delete List", DeleteActiveCraftList, not canDelete)
+    end, "MENU")
+    craftActionsBtn:SetScript("OnClick", function()
+        ToggleDropDownMenu(1, nil, craftActionsMenu, craftActionsBtn, 0, 0)
     end)
-    craftAdd:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-    local craftInset = CreateFrame("Frame", nil, craftContainer, "BackdropTemplate")
-    craftInset:SetPoint("TOPLEFT", craftAdd, "BOTTOMLEFT", -6, -8)
-    craftInset:SetPoint("BOTTOMRIGHT", craftContainer, "BOTTOMRIGHT", 0, 0)
-    craftInset:SetBackdrop({
-        bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile = true, tileSize = 16, edgeSize = 12,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
-    craftInset._marketSyncThemeRole = "inset"
-    craftInset:SetBackdropColor(MarketSync.GetThemeColor("inset"))
-    craftInset:SetBackdropBorderColor(MarketSync.GetThemeColor("border"))
-    local craftScroll = CreateFrame("ScrollFrame", "MarketSyncSidecarCraftScroll", craftInset,
-        "UIPanelScrollFrameTemplate")
-    craftScroll:SetPoint("TOPLEFT", 2, -3)
-    craftScroll:SetPoint("BOTTOMRIGHT", -17, 3)
-    if MarketSync.SkinModernScrollBar then MarketSync.SkinModernScrollBar(craftScroll) end
-    local craftRowsFrame = CreateFrame("Frame", nil, craftScroll)
-    craftRowsFrame:SetSize(278, 1)
-    craftScroll:SetScrollChild(craftRowsFrame)
-    local craftRows = {}
-    local function CraftItemName(id)
-        local name = SafeGetItemInfo(id)
-        local cached = MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[id]
-        return name or (cached and cached.n) or ("Item " .. tostring(id))
+    if MarketSync.SetAccessibility then
+        MarketSync.SetAccessibility(craftDropdown, {
+            name = function() return "Craft List: " .. (currentCraftList or "Crafts") end,
+            context = "Button",
+            description = "Select active craft list",
+        })
+        MarketSync.SetAccessibility(craftActionsBtn, {
+            name = "Craft list actions",
+            context = "Button",
+            tooltipTitle = "Craft Actions",
+            tooltipText = "Search and add crafts, copy materials to Shopping, or manage Craft lists.",
+        })
     end
     local function BuildCraftRows(list)
         local rows = {}
-        local function AddNode(node, depth, seen)
+        local collapsed = GetCollapsedMap(list.name)
+        local function AddNode(node, depth, seen, parentPath, rootID)
             if not node or not node.itemID or depth > 4 then return end
-            rows[#rows + 1] = { id = node.itemID, qty = node.qty or 1, depth = depth,
-                craftable = node.canCraft, chooseCraft = node.chooseCraft,
+            local nodeKey = parentPath .. "/" .. tostring(node.itemID)
+            local hasChildren = (node.chooseCraft == true) and type(node.subMats) == "table"
+                and (#node.subMats > 0) and not seen[node.itemID]
+            local isCollapsed = hasChildren and collapsed[nodeKey] == true
+            rows[#rows + 1] = {
+                id = node.itemID,
+                rootID = rootID,
+                qty = node.qty or 1,
+                depth = depth,
+                craftable = node.canCraft,
+                chooseCraft = node.chooseCraft,
                 activeBuy = not node.chooseCraft,
-                provided = not node.chooseCraft and (list.selectedBuys or {})[node.itemID] == false }
-            if node.chooseCraft and node.subMats and not seen[node.itemID] then
+                provided = not node.chooseCraft and (list.selectedBuys or {})[node.itemID] == false,
+                collapseKey = nodeKey,
+                hasChildren = hasChildren,
+                collapsed = isCollapsed,
+            }
+            if hasChildren and not isCollapsed then
                 local nextSeen = {}
                 for key, value in pairs(seen) do nextSeen[key] = value end
                 nextSeen[node.itemID] = true
-                for _, child in ipairs(node.subMats) do AddNode(child, depth + 1, nextSeen) end
+                for _, child in ipairs(node.subMats) do
+                    AddNode(child, depth + 1, nextSeen, nodeKey, rootID)
+                end
             end
         end
         for _, id in ipairs(list.itemIDs or {}) do
             local qty = math.max(1, math.floor(tonumber((list.quantities or {})[id]) or 1))
-            rows[#rows + 1] = { id = id, depth = 0, output = true, qty = qty }
             local recipe = list.recipes and list.recipes[id]
-            local cost = MarketSync.CalculateGroundUpCraftCost and MarketSync.CalculateGroundUpCraftCost(recipe or id, list.choices, qty)
-            for _, node in ipairs(cost and cost.reagentsTree or {}) do AddNode(node, 1, {}) end
+            local cost = MarketSync.CalculateGroundUpCraftCost
+                and MarketSync.CalculateGroundUpCraftCost(recipe or id, list.choices, qty)
+            local reagents = cost and cost.reagentsTree or {}
+            local rootKey = "root:" .. tostring(id)
+            local hasChildren = #reagents > 0
+            local isCollapsed = hasChildren and collapsed[rootKey] == true
+            rows[#rows + 1] = {
+                id = id,
+                rootID = id,
+                depth = 0,
+                output = true,
+                qty = qty,
+                collapseKey = rootKey,
+                hasChildren = hasChildren,
+                collapsed = isCollapsed,
+            }
+            if hasChildren and not isCollapsed then
+                for _, node in ipairs(reagents) do AddNode(node, 1, {}, rootKey, id) end
+            end
         end
         return rows
     end
@@ -874,27 +1305,51 @@ function MarketSync.CreateAHSidecar(parent)
         local list = GetCraftList()
         local entries = BuildCraftRows(list)
         local plan = MarketSync.BuildCraftPurchasePlan and MarketSync.BuildCraftPurchasePlan(list)
-        craftHint:SetText(#entries == 0 and "Drop a crafted item or recipe to plan materials."
+        craftScanBtn:SetText(MarketSync.Scanner and MarketSync.Scanner.Active and "Stop" or "Scan")
+        craftSummaryText = #entries == 0 and "No recipes in this list."
             or string.format("%d recipes | Buy %d | Provide %d", #(list.itemIDs or {}),
-                plan and plan.buyCount or 0, plan and plan.providedCount or 0))
+                plan and plan.buyCount or 0, plan and plan.providedCount or 0)
+        craftEmptyText:SetShown(#entries == 0)
         for i = 1, math.max(#entries, #craftRows) do
             local entry = entries[i]
             local row = craftRows[i]
             if entry then
                 if not row then
-                    row = CreateFrame("Button", nil, craftRowsFrame)
+                    row = CreateFrame("Button", nil, craftRowsFrame, "BackdropTemplate")
                     row:SetHeight(24)
                     row:SetPoint("LEFT", 2, 0)
                     row:SetPoint("RIGHT", -2, 0)
+                    row:SetBackdrop({
+                        bgFile = "Interface\\Buttons\\WHITE8X8",
+                        edgeFile = "Interface\\Buttons\\WHITE8X8",
+                        edgeSize = 1,
+                        insets = { left = 0, right = 0, top = 0, bottom = 0 },
+                    })
+                    local hl = row:CreateTexture(nil, "HIGHLIGHT")
+                    hl:SetAllPoints(row)
+                    hl:SetTexture("Interface\\Buttons\\UI-Listbox-Highlight")
+                    if hl.SetBlendMode then hl:SetBlendMode("ADD") end
+                    if hl.SetAlpha then hl:SetAlpha(0.22) end
+                    row.hl = hl
+
                     row.check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
                     row.check:SetSize(18, 18)
-                    row.check:SetPoint("LEFT", 0, 0)
+                    row.check:SetPoint("LEFT", 2, 0)
                     row.buyCheck = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
                     row.buyCheck:SetSize(18, 18)
                     row.buyCheck:SetPoint("RIGHT", -1, 0)
+
+                    row.collapse = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+                    row.collapse:SetWidth(12)
+                    row.collapse:SetJustifyH("CENTER")
+
+                    row.icon = row:CreateTexture(nil, "ARTWORK")
+                    row.icon:SetSize(16, 16)
+
                     row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                    row.name:SetPoint("RIGHT", row, "RIGHT", -24, 0)
                     row.name:SetJustifyH("LEFT")
+                    if row.name.SetWordWrap then row.name:SetWordWrap(false) end
+
                     row.remove = CreateFrame("Button", nil, row)
                     row.remove:SetSize(18, 18)
                     row.remove:SetPoint("RIGHT", -2, 0)
@@ -914,13 +1369,55 @@ function MarketSync.CreateAHSidecar(parent)
                 row:ClearAllPoints()
                 row:SetPoint("TOPLEFT", craftRowsFrame, "TOPLEFT", 0, -(i - 1) * 24)
                 row:SetPoint("TOPRIGHT", craftRowsFrame, "TOPRIGHT", 0, -(i - 1) * 24)
+                if entry.output then
+                    row:SetBackdropColor(MarketSync.GetThemeColor("header"))
+                    row:SetBackdropBorderColor(MarketSync.GetThemeColor("headerBorder"))
+                else
+                    row:SetBackdropColor(MarketSync.GetThemeColor(i % 2 == 0 and "rowEven" or "rowOdd"))
+                    row:SetBackdropBorderColor(0, 0, 0, 0)
+                end
+
+                local itemName, itemLink, _, itemIcon = CraftItemDetails(entry.id)
+                row.icon:SetTexture(itemIcon)
+                row.icon:ClearAllPoints()
+                row.collapse:ClearAllPoints()
+                if entry.output then
+                    if entry.hasChildren then
+                        row.collapse:SetPoint("LEFT", row, "LEFT", 4, 0)
+                        row.collapse:SetText(entry.collapsed and "|cffffd100>|r" or "|cffffd100v|r")
+                        row.collapse:Show()
+                        row.icon:SetPoint("LEFT", row.collapse, "RIGHT", 2, 0)
+                    else
+                        row.collapse:Hide()
+                        row.icon:SetPoint("LEFT", row, "LEFT", 6, 0)
+                    end
+                else
+                    local indent = math.min(3, math.max(0, (entry.depth or 1) - 1)) * 10
+                    if entry.hasChildren then
+                        row.collapse:SetPoint("LEFT", row.check, "RIGHT", 2 + indent, 0)
+                        row.collapse:SetText(entry.collapsed and "|cffffd100>|r" or "|cffffd100v|r")
+                        row.collapse:Show()
+                        row.icon:SetPoint("LEFT", row.collapse, "RIGHT", 2, 0)
+                    else
+                        row.collapse:Hide()
+                        row.icon:SetPoint("LEFT", row.check, "RIGHT", 4 + indent, 0)
+                    end
+                end
+                row.icon:Show()
+
+                local showBuyCheck = (entry.craftable and not entry.chooseCraft) and true or false
                 row.name:ClearAllPoints()
-                row.name:SetPoint("LEFT", row.check, "RIGHT", 3 + math.min(3, entry.depth) * 9, 0)
-                row.name:SetPoint("RIGHT", row, "RIGHT", entry.output and -77 or (entry.craftable and -24 or -8), 0)
-                local tag = entry.output and "Edit craft: " or (entry.chooseCraft and "CRAFT: "
-                    or (entry.provided and "PROVIDE: " or "BUY: "))
-                row.name:SetText((entry.output and "|cffffd700" or "|cffcccccc")
-                    .. tag .. CraftItemName(entry.id) .. (entry.qty and (" x" .. entry.qty) or "") .. "|r")
+                row.name:SetPoint("LEFT", row.icon, "RIGHT", 5, 0)
+                row.name:SetPoint("RIGHT", row, "RIGHT", entry.output and -58 or (showBuyCheck and -24 or -6), 0)
+                if entry.output then
+                    row.name:SetText("|cffffd700" .. itemName .. (entry.qty and (" x" .. entry.qty) or "") .. "|r")
+                else
+                    local tag = entry.chooseCraft and "|cff66ccffCRAFT:|r "
+                        or (entry.provided and "|cff888888PROVIDE:|r " or "|cff88ee88BUY:|r ")
+                    local nameColor = entry.provided and "|cff999999" or "|cffe6e6e6"
+                    row.name:SetText(tag .. nameColor .. itemName .. (entry.qty and (" x" .. entry.qty) or "") .. "|r")
+                end
+
                 row.check:SetShown(not entry.output)
                 row.check:SetChecked(entry.craftable and entry.chooseCraft
                     or (not entry.craftable and (list.selectedBuys or {})[entry.id] ~= false))
@@ -942,7 +1439,7 @@ function MarketSync.CreateAHSidecar(parent)
                     GameTooltip:Show()
                 end)
                 row.check:SetScript("OnLeave", function() GameTooltip:Hide() end)
-                row.buyCheck:SetShown(entry.craftable and not entry.chooseCraft)
+                row.buyCheck:SetShown(showBuyCheck)
                 row.buyCheck:SetChecked((list.selectedBuys or {})[entry.id] ~= false)
                 row.buyCheck:SetScript("OnClick", function(self)
                     local latest = GetCraftList()
@@ -970,24 +1467,132 @@ function MarketSync.CreateAHSidecar(parent)
                 row.plus:SetScript("OnClick", function() SetCraftQty(1) end)
                 row.minus:SetScript("OnClick", function() SetCraftQty(-1) end)
                 row.remove:SetShown(entry.output == true)
-                row.remove:SetScript("OnClick", function()
+                local function RemoveCraftFromList()
                     local latest = GetCraftList()
                     for index, id in ipairs(latest.itemIDs) do
                         if id == entry.id then table.remove(latest.itemIDs, index); break end
                     end
+                    GetCollapsedMap(latest.name)["root:" .. tostring(entry.id)] = nil
                     MarketSync.UpsertProcessingCraftSet(latest.name, latest.itemIDs, latest.checked,
                         latest.choices, latest.selectedBuys, latest.quantities, latest.recipes)
                     Sidecar.UpdateCraftView()
-                end)
-                row:SetScript("OnClick", function()
-                    if not entry.output then return end
-                    local latest = GetCraftList()
-                    local recipe = latest.recipes and latest.recipes[entry.id]
-                        or (MarketSync.GetRecipeForOutput and MarketSync.GetRecipeForOutput(entry.id))
-                    if recipe and MarketSync.OpenCraftingTree then
-                        MarketSync.OpenCraftingTree(recipe, nil, latest)
+                end
+                row.remove:SetScript("OnClick", RemoveCraftFromList)
+
+                local function ToggleCollapse()
+                    if not entry.hasChildren then return end
+                    local map = GetCollapsedMap(list.name)
+                    if map[entry.collapseKey] then
+                        map[entry.collapseKey] = nil
+                    else
+                        map[entry.collapseKey] = true
+                    end
+                    Sidecar.UpdateCraftView()
+                end
+
+                row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+                row:SetScript("OnClick", function(self, mouseButton)
+                    if mouseButton == "RightButton" then
+                        if not MarketSync.ShowItemContextMenu then return end
+                        local latest = GetCraftList()
+                        local recipeForItem = (latest.recipes and latest.recipes[entry.id])
+                            or (MarketSync.GetRecipeForOutput and MarketSync.GetRecipeForOutput(entry.id))
+                        local customActions = {}
+                        if recipeForItem and MarketSync.OpenCraftingTree then
+                            customActions[#customActions + 1] = {
+                                text = "Open Craft Breakdown",
+                                func = function()
+                                    MarketSync.OpenCraftingTree(recipeForItem, frame, latest)
+                                end,
+                            }
+                        end
+                        if MarketSync.OpenCraftManager then
+                            customActions[#customActions + 1] = {
+                                text = "Open Craft Manager",
+                                func = function() MarketSync.OpenCraftManager() end,
+                            }
+                        end
+                        if entry.hasChildren then
+                            customActions[#customActions + 1] = {
+                                text = entry.collapsed and "Expand Materials" or "Collapse Materials",
+                                func = ToggleCollapse,
+                            }
+                        end
+                        if entry.output then
+                            customActions[#customActions + 1] = {
+                                text = "Scan Buy Materials",
+                                func = RunCraftBuyScan,
+                            }
+                            customActions[#customActions + 1] = {
+                                text = "Copy to Shopping List",
+                                func = RunCraftExportToShopping,
+                            }
+                            customActions[#customActions + 1] = {
+                                text = "Remove from Craft List",
+                                func = RemoveCraftFromList,
+                            }
+                        else
+                            if entry.craftable then
+                                customActions[#customActions + 1] = {
+                                    text = entry.chooseCraft and "Switch to Buy Component" or "Switch to Craft Component",
+                                    func = function()
+                                        local cur = GetCraftList()
+                                        cur.choices[entry.id] = not entry.chooseCraft
+                                        MarketSync.UpsertProcessingCraftSet(cur.name, cur.itemIDs, cur.checked,
+                                            cur.choices, cur.selectedBuys, cur.quantities, cur.recipes)
+                                        Sidecar.UpdateCraftView()
+                                    end,
+                                }
+                            end
+                            if not entry.chooseCraft then
+                                customActions[#customActions + 1] = {
+                                    text = entry.provided and "Mark as Buy" or "Mark as Provide Myself",
+                                    func = function()
+                                        local cur = GetCraftList()
+                                        cur.selectedBuys[entry.id] = entry.provided and true or false
+                                        MarketSync.UpsertProcessingCraftSet(cur.name, cur.itemIDs, cur.checked,
+                                            cur.choices, cur.selectedBuys, cur.quantities, cur.recipes)
+                                        Sidecar.UpdateCraftView()
+                                    end,
+                                }
+                            end
+                        end
+                        MarketSync.ShowItemContextMenu(self, {
+                            itemID = entry.id,
+                            itemName = itemName,
+                            itemLink = itemLink,
+                            icon = itemIcon,
+                            price = MarketSync.GetAuctionPrice and MarketSync.GetAuctionPrice(entry.id) or nil,
+                            dbKey = tostring(entry.id),
+                            customActions = customActions,
+                        })
+                        return
+                    end
+                    if entry.hasChildren then
+                        ToggleCollapse()
+                    elseif not entry.output and MarketSync.SearchInAuctionHouse then
+                        MarketSync.SearchInAuctionHouse(itemName or entry.id)
                     end
                 end)
+                row:SetScript("OnEnter", function(self)
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    if itemLink and GameTooltip.SetHyperlink then
+                        pcall(GameTooltip.SetHyperlink, GameTooltip, itemLink)
+                    else
+                        GameTooltip:SetText(itemName, 1, 1, 1)
+                    end
+                    GameTooltip:AddLine(" ")
+                    if entry.hasChildren then
+                        GameTooltip:AddLine(string.format("|cFF00FF00Left-Click|r: %s",
+                            entry.collapsed and "Expand materials" or "Collapse materials"), 0.85, 0.85, 0.85)
+                    elseif not entry.output then
+                        GameTooltip:AddLine("|cFF00FF00Left-Click|r: Search in Auction House", 0.85, 0.85, 0.85)
+                    end
+                    GameTooltip:AddLine("|cFFFFD100Right-Click|r: Craft & Item Actions", 0.85, 0.85, 0.85)
+                    GameTooltip:Show()
+                end)
+                row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+                row.entry = entry
                 row:Show()
             elseif row then row:Hide() end
         end
@@ -1010,10 +1615,10 @@ function MarketSync.CreateAHSidecar(parent)
         if suppliedRecipe and MarketSync.SnapshotCraftRecipe then
             list.recipes[id] = MarketSync.SnapshotCraftRecipe(suppliedRecipe)
         end
+        list.quantities = list.quantities or {}
         if type(options) == "table" then
             list.choices = list.choices or {}
             list.selectedBuys = list.selectedBuys or {}
-            list.quantities = list.quantities or {}
             if options.choices then
                 for itemID, value in pairs(options.choices) do list.choices[itemID] = value end
             end
@@ -1021,20 +1626,25 @@ function MarketSync.CreateAHSidecar(parent)
                 for itemID, value in pairs(options.selectedBuys) do list.selectedBuys[itemID] = value end
             end
             if options.quantity then list.quantities[id] = options.quantity end
+            if options.expand then GetCollapsedMap(list.name)["root:" .. tostring(id)] = nil end
         end
         for _, existing in ipairs(list.itemIDs) do
             if existing == id then
+                if type(options) == "table" and options.increment and not options.quantity then
+                    list.quantities[id] = math.min(999, (tonumber(list.quantities[id]) or 1) + 1)
+                end
                 MarketSync.UpsertProcessingCraftSet(list.name, list.itemIDs, list.checked,
                     list.choices, list.selectedBuys, list.quantities, list.recipes)
                 if Sidecar.UpdateCraftView then Sidecar.UpdateCraftView() end
-                return true
+                return true, nil, tonumber(list.quantities[id]) or 1, list.name
             end
         end
         list.itemIDs[#list.itemIDs + 1] = id
+        list.quantities[id] = tonumber(list.quantities[id]) or 1
         MarketSync.UpsertProcessingCraftSet(list.name, list.itemIDs, list.checked,
             list.choices, list.selectedBuys, list.quantities, list.recipes)
         if Sidecar.UpdateCraftView then Sidecar.UpdateCraftView() end
-        return true
+        return true, nil, tonumber(list.quantities[id]) or 1, list.name
     end
     local function HandleCraftDrop()
         if not GetCursorInfo then return false end
@@ -1049,18 +1659,11 @@ function MarketSync.CreateAHSidecar(parent)
         if ok then ClearCursor() else print("|cffff4444[MarketSync]|r " .. tostring(reason)) end
         return ok
     end
-    for _, target in ipairs({ craftAdd, craftInset, craftScroll, craftRowsFrame }) do
+    for _, target in ipairs({ craftInset, craftScroll, craftRowsFrame }) do
         target:EnableMouse(true)
         target:SetScript("OnReceiveDrag", HandleCraftDrop)
         target:SetScript("OnMouseUp", HandleCraftDrop)
     end
-    craftAdd:SetScript("OnEnterPressed", function(self)
-        local text = self:GetText()
-        local ok, reason = Sidecar.AddCraftRecipe(text)
-        if not ok then print("|cffff4444[MarketSync]|r " .. tostring(reason)) end
-        self:SetText("")
-        self:ClearFocus()
-    end)
 
     -- ================================================================
     -- 1. SHOPPING LISTS VIEW
@@ -1813,6 +2416,8 @@ function MarketSync.CreateAHSidecar(parent)
         MarketSync.Scanner.RegisterCallback(function()
             if frame:IsShown() and activeMode == "lists" then
                 UpdateListsView()
+            elseif frame:IsShown() and activeMode == "craft" and Sidecar.UpdateCraftView then
+                Sidecar.UpdateCraftView()
             end
         end)
     end

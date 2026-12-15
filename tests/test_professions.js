@@ -293,6 +293,9 @@ test('Forever disenchant values are a Beta feature: hidden by default, labelled 
   if (!configSource.includes('MarketSyncDB.EnableForeverDisenchantBeta = false')) {
     throw new Error('The Forever disenchant Beta setting must default to off');
   }
+  if (!configSource.includes('MarketSyncDB.EnableProcessingTab = true') || !configSource.includes('MarketSyncDB.EnableAnalyticsTab = true')) {
+    throw new Error('Processing and Analytics tabs must default to enabled');
+  }
 });
 
 // 4. Secondary Profession Detection without inventing learned recipes
@@ -1401,6 +1404,132 @@ test('calculates bulk vendor shuffle profit and reagent break-even caps even wit
     assert(crafts[1].hasMissingPrice == true and crafts[1].hasMissingMatPrice == false)
     assert(crafts[1].vendorRevenue == 1000 and crafts[1].vendorMargin == 300 and crafts[1].vendorMeetsMargin == true)
     assert(crafts[1].matsDetailed[1].vendorCapPrice == 500, "Break-even cap for 2x Runecloth into 10s bandage should be 500c/ea")
+  `);
+});
+
+test('SearchCraftableRecipes indexes known, intermediate, and catalog recipes by name, profession, and item ID', () => {
+  const L = createLuaState();
+  execLua(L, `
+    MarketSyncDB.KnownCraftingRecipesByCharacter = {
+      ["TestChar-Faerlina"] = {
+        __cacheVersion = 2,
+        ["Engineering"] = {
+          cacheVersion = 2,
+          recipes = {
+            { name = "Ornate Spyglass", outputItemID = 5507, outputQty = 1, mats = { { itemID = 4371, qty = 2 } } },
+          },
+        },
+      },
+    }
+    local byName = MarketSync.SearchCraftableRecipes("spyglass")
+    assert(#byName >= 1 and byName[1].itemID == 5507 and byName[1].known == true and byName[1].profession == "Engineering")
+
+    local byID = MarketSync.SearchCraftableRecipes("2841")
+    assert(#byID >= 1 and byID[1].itemID == 2841 and byID[1].name == "Bronze Bar")
+
+    local byProf = MarketSync.SearchCraftableRecipes("engineering")
+    assert(#byProf >= 1 and byProf[1].itemID == 5507)
+
+    local allDefault, total = MarketSync.SearchCraftableRecipes("")
+    assert(#allDefault > 0 and total >= #allDefault and allDefault[1].itemID == 5507,
+      "Empty query should prioritize current character known recipes first")
+  `);
+});
+
+test('modern C_TradeSkillUI scan rejects unready/foreign recipes, allows fast profession switching, and self-heals contaminated cache', () => {
+  const L = createLuaState(`
+    local now = 100
+    GetTime = function() return now end
+    AdvanceTime = function(dt) now = now + dt end
+
+    ReadyFlag = false
+    OpenProf = { professionID = 129, professionName = "First Aid", skillLevel = 111, maxSkillLevel = 150 }
+    ActiveRecipeIDs = { 9001, 9002 } -- stale Engineering recipes during switch
+    RecipeDB = {
+      [9001] = { name = "Rough Blasting Powder", prof = "Engineering", profID = 202, out = 4357, mat = 2835 },
+      [9002] = { name = "Handful of Copper Bolts", prof = "Engineering", profID = 202, out = 4359, mat = 2840 },
+      [8001] = { name = "Bronze Bar", prof = "Mining", profID = 186, out = 2841, mat = 2840 },
+      [8002] = { name = "Rainbow Fin Albacore", prof = "Cooking", profID = 185, out = 5095, mat = 6361 },
+      [7001] = { name = "Linen Bandage", prof = "First Aid", profID = 129, out = 1251, mat = 2592 },
+      [7002] = { name = "First Aid Kit", prof = "First Aid", profID = 129, out = 1252, mat = 2592 },
+    }
+    GetTradeSkillLine = function() return "Engineering", 140, 225 end -- stale legacy fallback!
+    C_TradeSkillUI = {
+      IsTradeSkillReady = function() return ReadyFlag end,
+      GetBaseProfessionInfo = function() return OpenProf end,
+      GetAllRecipeIDs = function() return ActiveRecipeIDs end,
+      GetProfessionInfoByRecipeID = function(id)
+        local r = RecipeDB[id]
+        return r and { professionID = r.profID, parentProfessionName = r.prof, professionName = "Classic " .. r.prof } or nil
+      end,
+      GetRecipeInfo = function(id)
+        local r = RecipeDB[id]
+        return r and { name = r.name, learned = true, productID = r.out } or nil
+      end,
+      GetRecipeSchematic = function(id)
+        local r = RecipeDB[id]
+        return r and { outputItemID = r.out, quantityMin = 1, quantityMax = 1,
+          reagentSlotSchematics = { { quantityRequired = 1, reagents = { { itemID = r.mat } } } } } or nil
+      end,
+    }
+  `);
+
+  execLua(L, `
+    -- Seed contaminated First Aid cache (e.g., from previous bug)
+    MarketSyncDB.KnownCraftingRecipesByCharacter = {
+      ["TestChar-Faerlina"] = {
+        __cacheVersion = 2,
+        ["First Aid (Health)"] = {
+          cacheVersion = 2,
+          recipes = {
+            { name = "Rough Blasting Powder", outputItemID = 4357, outputQty = 1, mats = { { itemID = 2835, qty = 1 } } },
+            { name = "Linen Bandage", outputItemID = 1251, outputQty = 1, mats = { { itemID = 2592, qty = 1 } } },
+          },
+        },
+      },
+    }
+
+    -- 1. Unready trade skill must bail out without burning debounce
+    assert(MarketSync.RefreshKnownCraftingRecipes("trade") == false, "Unready trade skill must not scan")
+
+    -- 2. Ready trade skill serving stale Engineering IDs while BaseProfessionInfo is First Aid must abort
+    ReadyFlag = true
+    assert(MarketSync.RefreshKnownCraftingRecipes("trade") == false, "All-foreign stale GetAllRecipeIDs must abort")
+
+    -- 3. Even if GetAllRecipeIDs mixes Engineering + First Aid recipes, foreign ones are filtered AND contaminated cache self-heals
+    ActiveRecipeIDs = { 9001, 7001, 7002 }
+    assert(MarketSync.RefreshKnownCraftingRecipes("trade") == true, "Valid First Aid scan must succeed immediately without debounce block")
+    assert(MarketSync.GetCraftRecipeCount("First Aid (Health)") == 2,
+      "Expected exactly 2 First Aid recipes after self-heal, got " .. tostring(MarketSync.GetCraftRecipeCount("First Aid (Health)")))
+
+    -- 4. Switching immediately (<2s) to Engineering filters out Mining (Bronze Bar) & Cooking (Rainbow Fin Albacore)
+    OpenProf = { professionID = 202, professionName = "Engineering", skillLevel = 140, maxSkillLevel = 225 }
+    ActiveRecipeIDs = { 9001, 9002, 8001, 8002 }
+    assert(MarketSync.RefreshKnownCraftingRecipes("trade") == true, "Switching to another profession within 2s must not be debounced")
+    assert(MarketSync.GetCraftRecipeCount("Engineering") == 2,
+      "Engineering scan must exclude Mining/Cooking leaks and keep only 2 Engineering recipes, got " .. tostring(MarketSync.GetCraftRecipeCount("Engineering")))
+
+    -- 5. Opening Mining/Smelting must NOT fall through to stale GetTradeSkillLine() ("Engineering")
+    AdvanceTime(5)
+    OpenProf = { professionID = 186, professionName = "Mining", skillLevel = 125, maxSkillLevel = 150 }
+    ActiveRecipeIDs = { 8001 }
+    assert(MarketSync.RefreshKnownCraftingRecipes("trade") == false,
+      "Mining/Smelting window must not fall through to stale GetTradeSkillLine()")
+    assert(MarketSync.GetCraftRecipeCount("Engineering") == 2,
+      "Engineering cache must stay untouched when Mining is opened")
+
+    -- 6. Linked chat profession ([Enchanting] LFW) must NEVER be saved to this character
+    C_TradeSkillUI.IsTradeSkillLinked = function() return true end
+    OpenProf = { professionID = 333, professionName = "Enchanting", skillLevel = 300, maxSkillLevel = 300 }
+    ActiveRecipeIDs = { 9001 }
+    assert(MarketSync.RefreshKnownCraftingRecipes("trade") == false, "Linked profession must never scan")
+    assert(MarketSync.GetCraftRecipeCount("Enchanting") == 0, "Linked profession must not pollute character cache")
+    C_TradeSkillUI.IsTradeSkillLinked = function() return false end
+
+    -- 7. ClearKnownCraftingRecipes wipes saved recipes cleanly
+    assert(MarketSync.ClearKnownCraftingRecipes() == true)
+    assert(MarketSync.GetCraftRecipeCount("Engineering") == 0 and MarketSync.GetCraftRecipeCount("First Aid (Health)") == 0,
+      "ClearKnownCraftingRecipes must wipe all cached professions for the character")
   `);
 });
 

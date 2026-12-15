@@ -24,7 +24,16 @@ local sessionRxTotal = 0
 local scanCacheInvalidatedThisSession = false
 local rxSessions = { M = nil, N = nil }
 local rejectedSessions = { M = nil, N = nil }
+local REJECTED_SESSION_TTL_SECONDS = 300
+local peerAdvertisedMeta = { M = {}, N = {} }
+local lastMarketMismatchLogAt = {}
 local pendingFreshADV = nil
+
+local function GetClockSeconds()
+    if type(time) == "function" then return time() end
+    if type(GetTime) == "function" then return math.floor(GetTime()) end
+    return 0
+end
 local pendingFreshNeutralADV = nil
 local SMART_RULES_SYNC_MSG = {
     PULL = true,
@@ -349,13 +358,19 @@ function MarketSync.ProcessDeferredADV()
         if not MarketSync.CanParticipateInData(scope) then return false end
         local rejected = rejectedSessions[scope]
         if rejected then
+            if rejected.at and (GetClockSeconds() - rejected.at) >= REJECTED_SESSION_TTL_SECONDS then
+                rejectedSessions[scope] = nil
+                rejected = nil
+            end
+        end
+        if rejected then
             local revision = tonumber(adv.scanDay) or 0
             local scanTime = tonumber(adv.scanTime) or 0
             if revision < rejected.revision
                 or (revision == rejected.revision and scanTime <= rejected.scanTime) then
-                -- Never turn a rejected transfer into an automatic catch-up.
+                -- Never turn a rejected transfer into an immediate retry storm.
                 -- We can still receive this revision if another guild member
-                -- requests it, but locally we only request a genuinely newer ADV.
+                -- requests it, or retry naturally after REJECTED_SESSION_TTL_SECONDS.
                 return false
             end
         end
@@ -423,11 +438,28 @@ local function GetLocalScopeFreshness(scope)
         tonumber(realmDB.SwarmTSF) or 0
 end
 
-local function IsTargetFresher(scope, revision, scanTime)
+local function IsTargetFresher(scope, revision, scanTime, baseRevision, advertisedItemCount)
     local localRevision, localScanTime = GetLocalScopeFreshness(scope)
-    return revision > localRevision
-        or (revision == localRevision and scanTime > localScanTime),
-        localRevision, localScanTime
+    if revision > localRevision or (revision == localRevision and scanTime > localScanTime) then
+        return true, localRevision, localScanTime
+    end
+    if scope == "M" then
+        local advCount = tonumber(advertisedItemCount) or 0
+        if revision == localRevision and advCount > 0 then
+            local localBucketCount = MarketSync.CountRecentItemsBucket and MarketSync.CountRecentItemsBucket(localRevision) or 0
+            if advCount > localBucketCount then
+                return true, localRevision, localScanTime
+            end
+        end
+        if tonumber(baseRevision) == 0 and advCount > 500 then
+            local localTotal = (MarketSync.GetTotalGuildItemCount and MarketSync.GetTotalGuildItemCount())
+                or (MarketSync.GetTotalPersonalItemCount and MarketSync.GetTotalPersonalItemCount()) or 0
+            if localTotal < 200 then
+                return true, localRevision, localScanTime
+            end
+        end
+    end
+    return false, localRevision, localScanTime
 end
 
 local function ParseStagedOperations(session, finalSequence, expectedRecords)
@@ -775,6 +807,7 @@ function MarketSync.DiscardInboundSyncSession(scope, sessionId, reason)
         rejectedSessions[scope] = {
             revision = tonumber(session.revision) or 0,
             scanTime = tonumber(session.scanTime) or 0,
+            at = GetClockSeconds(),
         }
     end
     MarketSync.RxCount = 0
@@ -789,7 +822,34 @@ end
 local function HandleAdvertisementV2(scope, realm, revisionText, countText, addonVersion,
                                       scanTimeText, protocolText, status, senderName, senderIdentity)
     if not MarketSync.myRealm then MarketSync.myRealm = MarketSync.GetAuctionRealm() end
-    if not MarketSync.IsSameSyncMarketRealm(realm, MarketSync.myRealm) then return true end
+    if not MarketSync.IsSameSyncMarketRealm(realm, MarketSync.myRealm) then
+        local localMarket = MarketSync.GetSyncMarketRealm and MarketSync.GetSyncMarketRealm() or tostring(MarketSync.myRealm or "Unknown")
+        local now = GetClockSeconds()
+        local logKey = tostring(senderName or senderIdentity or "Unknown") .. "|" .. tostring(realm or "")
+        if (now - (lastMarketMismatchLogAt[logKey] or 0)) >= 60 or lastMarketMismatchLogAt[logKey] == nil then
+            lastMarketMismatchLogAt[logKey] = now
+            Debug(string.format("Ignored %sADV from %s (market %s ~= local %s)",
+                scope == "N" and "N" or "", tostring(senderName), tostring(realm), tostring(localMarket)))
+            if MarketSync.LogNetworkEvent then
+                MarketSync.LogNetworkEvent(string.format(
+                    "|cffffaa00[Market Mismatch]|r Ignored %sADV from %s (%s vs local %s, v%s/p%s).",
+                    scope == "N" and "N" or "", tostring(senderName), tostring(realm or "none"),
+                    tostring(localMarket), tostring(addonVersion or "?"), tostring(protocolText or "?")))
+            end
+        end
+        -- Surface same-faction peers sending an empty/Unknown realm (e.g. pre-ruleset
+        -- Forever builds) in Swarm Queue without admitting them to baseline census or pulls.
+        local localFaction = MarketSync.GetPlayerMarketFaction and MarketSync.GetPlayerMarketFaction() or "Unknown"
+        if localFaction ~= "Unknown" and type(realm) == "string" then
+            local remoteRealm, remoteFaction = realm:match("^(.-)@([^@]+)$")
+            if remoteFaction == localFaction and (remoteRealm == "" or string.lower(remoteRealm) == "unknown") then
+                if MarketSync.UpdateSwarmUI then
+                    MarketSync.UpdateSwarmUI(senderName, "Update Required (No Realm)")
+                end
+            end
+        end
+        return true
+    end
 
     local protocol = tonumber(protocolText) or 0
     local compatible, versionCmp = MarketSync.NotePeerSyncVersion(addonVersion, protocol, senderName)
@@ -830,6 +890,18 @@ local function HandleAdvertisementV2(scope, realm, revisionText, countText, addo
     revision = math.floor(revision)
     itemCount = math.floor(itemCount)
     scanTime = math.floor(scanTime)
+    local peerMetaKey = string.lower(tostring(senderIdentity or senderName or ""))
+    local now = GetClockSeconds()
+    if peerAdvertisedMeta[scope] and peerMetaKey ~= "" then
+        peerAdvertisedMeta[scope][peerMetaKey] = {
+            revision = revision,
+            scanTime = scanTime,
+            itemCount = itemCount,
+            seenAt = now,
+        }
+    end
+    local existingPeer = MarketSync.SwarmPeers and MarketSync.SwarmPeers[senderName]
+    local isNewlySeenPeer = not existingPeer or (now - (tonumber(existingPeer.time) or 0)) > 240
     if MarketSync.NoteSyncPeerBaseline then
         MarketSync.NoteSyncPeerBaseline(scope, senderIdentity, revision)
     end
@@ -860,6 +932,8 @@ local function HandleAdvertisementV2(scope, realm, revisionText, countText, addo
         }
         if scope == "N" then QueueDeferredNeutralADV(advertisement) else QueueDeferredADV(advertisement) end
         ScheduleDeferredADVProcessing()
+    elseif isNewlySeenPeer and MarketSync.RequestPresenceAdvertisement then
+        MarketSync.RequestPresenceAdvertisement(scope)
     end
     return true
 end
@@ -943,7 +1017,12 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
             return true
         end
 
-        local targetFresher, localRevision, localScanTime = IsTargetFresher(scope, revision, scanTime)
+        local peerMetaKey = string.lower(tostring(senderIdentity or senderName or ""))
+        local peerMeta = peerAdvertisedMeta[scope] and peerAdvertisedMeta[scope][peerMetaKey]
+        local advertisedItemCount = (peerMeta and peerMeta.revision == revision and peerMeta.scanTime == scanTime)
+            and peerMeta.itemCount or nil
+        local targetFresher, localRevision, localScanTime = IsTargetFresher(
+            scope, revision, scanTime, baseRevision, advertisedItemCount)
         local canParticipate = MarketSync.CanParticipateInData(scope)
             and (not MarketSync.CanSync or MarketSync.CanSync())
             and (not MarketSync.IsBlocked or not MarketSync.IsBlocked(senderName))
@@ -1046,7 +1125,12 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
             end
 
             if not session.invalidReason and session.applyEligible then
-                local stillFresher, localRevision, localScanTime = IsTargetFresher(scope, revision, scanTime)
+                local peerMetaKey = string.lower(tostring(senderIdentity or senderName or ""))
+                local peerMeta = peerAdvertisedMeta[scope] and peerAdvertisedMeta[scope][peerMetaKey]
+                local advertisedItemCount = (peerMeta and peerMeta.revision == revision and peerMeta.scanTime == scanTime)
+                    and peerMeta.itemCount or nil
+                local stillFresher, localRevision, localScanTime = IsTargetFresher(
+                    scope, revision, scanTime, baseRevision, advertisedItemCount)
                 if localRevision < baseRevision then
                     session.applyEligible = false
                     session.skipReason = string.format("local revision %d fell behind transfer base %d",
@@ -1080,6 +1164,7 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
                 rejectedSessions[scope] = {
                     revision = tonumber(session.revision) or 0,
                     scanTime = tonumber(session.scanTime) or 0,
+                    at = GetClockSeconds(),
                 }
             end
         end
@@ -1148,9 +1233,10 @@ frame:SetScript("OnEvent", function(self, event, ...)
         for _, dp in ipairs(MarketSync.DATA_PREFIXES or {}) do
             if prefix == dp then isDataPrefix = true; break end
         end
-        
-        -- Accept messages from main prefix OR any data prefix
-        if prefix ~= PREFIX and not isDataPrefix then return end
+        local isVersionPrefix = (prefix == (MarketSync.VERSION_PREFIX or "MSyncVer"))
+
+        -- Accept messages from main prefix, any data prefix, or the version backend prefix
+        if prefix ~= PREFIX and not isDataPrefix and not isVersionPrefix then return end
 
         -- Keep the full sender identity for self detection. A short-name match
         -- alone can incorrectly discard another guild member on a different realm.
@@ -1170,6 +1256,15 @@ frame:SetScript("OnEvent", function(self, event, ...)
         end
 
         local senderIdentity = sender or senderName or "Unknown"
+
+        -- Version backend channel works across GUILD, PARTY, RAID, and INSTANCE_CHAT
+        -- even when the player is not in a guild or has guild sync disabled.
+        if isVersionPrefix then
+            if MarketSync.HandleVersionChannelMessage then
+                MarketSync.HandleVersionChannelMessage(msg, channel, senderName, senderIdentity)
+            end
+            return
+        end
         local senderKey = NormalizePriceCheckSender(senderIdentity)
         local msgType, p1, p2, p3, p4, p5, p6, p7, p8 = strsplit(";", msg)
 

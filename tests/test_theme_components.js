@@ -211,8 +211,7 @@ for (const theme of ['legacy', 'forever']) {
     assert(firstMaterial.itemText:GetNumPoints() == 2 and firstMaterial.detailText:IsShown())
     A_Admin.Click(Find(planner, function(widget) return widget:IsObjectType('Button') and widget:GetText() == '+' end))
     assert(planner.qtyValue:GetText() == '3' and firstMaterial.itemText:GetText():find('x9'))
-    firstMaterial.check:SetChecked(false)
-    A_Admin.Click(firstMaterial.check)
+    A_Admin.Click(firstMaterial, 'RightButton')
     assert(firstMaterial.itemText:GetText():find('PROVIDE') and planner.sumSavings:GetText():find('9 units'))
     local exported
     MarketSync.ExportCraftPurchasesToShoppingList = function(request)
@@ -220,7 +219,7 @@ for (const theme of ['legacy', 'forever']) {
       return true, exported.buyCount, 'Camp Chair test'
     end
     A_Admin.Click(Find(planner, function(widget)
-      return widget:IsObjectType('Button') and widget:GetText() == 'Export checked to Shopping'
+      return widget:IsObjectType('Button') and widget:GetText() == 'Export Buy to Shopping'
     end))
     assert(exported.buyUnits == 6 and exported.providedUnits == 9)
     A_Admin.Click(planner.CloseButton)

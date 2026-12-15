@@ -678,16 +678,20 @@ local function GetOpenTradeSkillProfessionName()
             local ok, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
             if ok and type(info) == "table" then
                 local name = info.professionName or info.parentProfessionName or info.name
-                local normalized = NormalizeProfessionName(name)
-                if normalized then return normalized end
+                if type(name) == "string" and name ~= "" and name ~= "UNKNOWN" then
+                    -- Authoritative: if the open profession is Mining/Smelting or another
+                    -- non-crafting skill, return nil instead of falling through to a stale API.
+                    return NormalizeProfessionName(name)
+                end
             end
         end
         if C_TradeSkillUI.GetChildProfessionInfo then
             local ok, info = pcall(C_TradeSkillUI.GetChildProfessionInfo)
             if ok and type(info) == "table" then
                 local name = info.professionName or info.parentProfessionName or info.name
-                local normalized = NormalizeProfessionName(name)
-                if normalized then return normalized end
+                if type(name) == "string" and name ~= "" and name ~= "UNKNOWN" then
+                    return NormalizeProfessionName(name)
+                end
             end
         end
         if C_TradeSkillUI.GetTradeSkillLine then
@@ -874,6 +878,59 @@ local function ScanCurrentCraftRecipes()
     return professionName, recipes, rank, maxRank
 end
 
+local function GetOpenTradeSkillBaseProfessionID()
+    if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
+        local ok, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
+        if ok and type(info) == "table" then
+            return tonumber(info.parentProfessionID) or tonumber(info.professionID)
+        end
+    end
+    return nil
+end
+
+local function IsLinkedOrGuildTradeSkill()
+    if C_TradeSkillUI then
+        if C_TradeSkillUI.IsTradeSkillLinked then
+            local ok, linked = pcall(C_TradeSkillUI.IsTradeSkillLinked)
+            if ok and linked then return true end
+        end
+        if C_TradeSkillUI.IsTradeSkillGuild then
+            local ok, guild = pcall(C_TradeSkillUI.IsTradeSkillGuild)
+            if ok and guild then return true end
+        end
+        if C_TradeSkillUI.IsNPCCrafting then
+            local ok, npc = pcall(C_TradeSkillUI.IsNPCCrafting)
+            if ok and npc then return true end
+        end
+        if C_TradeSkillUI.IsRuneforging then
+            local ok, rune = pcall(C_TradeSkillUI.IsRuneforging)
+            if ok and rune then return true end
+        end
+    end
+    if type(IsTradeSkillLinked) == "function" then
+        local ok, linked = pcall(IsTradeSkillLinked)
+        if ok and linked then return true end
+    end
+    return false
+end
+
+local function IsModernTradeSkillUnfiltered()
+    if not C_TradeSkillUI then return false end
+    if C_TradeSkillUI.GetRecipeItemNameFilter then
+        local ok, filter = pcall(C_TradeSkillUI.GetRecipeItemNameFilter)
+        if ok and type(filter) == "string" and filter ~= "" then return false end
+    end
+    if C_TradeSkillUI.GetOnlyShowMakeableRecipes then
+        local ok, only = pcall(C_TradeSkillUI.GetOnlyShowMakeableRecipes)
+        if ok and only then return false end
+    end
+    if C_TradeSkillUI.GetOnlyShowSkillUpRecipes then
+        local ok, only = pcall(C_TradeSkillUI.GetOnlyShowSkillUpRecipes)
+        if ok and only then return false end
+    end
+    return true
+end
+
 local function ScanCurrentTradeSkillRecipes(source)
     if source == "craft" then
         return ScanCurrentCraftRecipes()
@@ -882,16 +939,36 @@ local function ScanCurrentTradeSkillRecipes(source)
         if source == nil then return ScanCurrentCraftRecipes() end
         return nil, {}
     end
+    if IsLinkedOrGuildTradeSkill() then
+        return nil, {}
+    end
+
+    if HasModernTradeSkillAPI() then
+        if C_TradeSkillUI.IsTradeSkillReady then
+            local okReady, ready = pcall(C_TradeSkillUI.IsTradeSkillReady)
+            if okReady and ready == false then
+                return nil, {}
+            end
+        end
+        if C_TradeSkillUI.IsDataSourceChanging then
+            local okChanging, changing = pcall(C_TradeSkillUI.IsDataSourceChanging)
+            if okChanging and changing == true then
+                return nil, {}
+            end
+        end
+    end
 
     local professionName = GetOpenTradeSkillProfessionName()
     if not professionName then
         if source == nil then return ScanCurrentCraftRecipes() end
         return nil, {}
     end
+    local baseProfID = GetOpenTradeSkillBaseProfessionID()
     local skillRank, skillMax = GetOpenTradeSkillRank()
 
     local recipes = {}
     local seen = {}
+    local isCompleteScan = false
 
     -- 1. Modern C_TradeSkillUI Path
     if HasModernTradeSkillAPI() then
@@ -900,16 +977,47 @@ local function ScanCurrentTradeSkillRecipes(source)
             local okIDs, ids = pcall(C_TradeSkillUI.GetAllRecipeIDs)
             if okIDs and type(ids) == "table" and #ids > 0 then
                 recipeIDs = ids
+                isCompleteScan = true
             end
         end
         if (not recipeIDs or #recipeIDs == 0) and C_TradeSkillUI.GetFilteredRecipeIDs then
             local okFiltered, ids = pcall(C_TradeSkillUI.GetFilteredRecipeIDs)
             if okFiltered and type(ids) == "table" and #ids > 0 then
                 recipeIDs = ids
+                isCompleteScan = IsModernTradeSkillUnfiltered()
             end
         end
 
+        local foreignRecipeCount = 0
         for _, recipeID in ipairs(recipeIDs or {}) do
+            local belongsToOtherProfession = false
+            if C_TradeSkillUI.GetProfessionInfoByRecipeID then
+                local okRP, rpInfo = pcall(C_TradeSkillUI.GetProfessionInfoByRecipeID, recipeID)
+                if okRP and type(rpInfo) == "table" then
+                    local rpRaw = tostring(rpInfo.parentProfessionName or rpInfo.professionName or rpInfo.name or "")
+                    local rpNorm = NormalizeProfessionName(rpRaw)
+                    if rpNorm and rpNorm ~= professionName then
+                        belongsToOtherProfession = true
+                    elseif not rpNorm and rpRaw ~= "" then
+                        if rpRaw:find("Mining") or rpRaw:find("Smelting") or NON_CRAFTING_PROFESSIONS[rpRaw] then
+                            belongsToOtherProfession = true
+                        end
+                    end
+                    if not belongsToOtherProfession and baseProfID then
+                        local rpParentID = tonumber(rpInfo.parentProfessionID)
+                        local rpID = tonumber(rpInfo.professionID)
+                        if rpParentID and rpParentID > 0 and rpParentID ~= baseProfID and rpID ~= baseProfID then
+                            belongsToOtherProfession = true
+                        elseif (not rpParentID or rpParentID == 0) and rpID and rpID > 0 and rpID ~= baseProfID then
+                            belongsToOtherProfession = true
+                        end
+                    end
+                end
+            end
+
+            if belongsToOtherProfession then
+                foreignRecipeCount = foreignRecipeCount + 1
+            else
             local recipeInfo = nil
             if C_TradeSkillUI.GetRecipeInfo then
                 local okInfo, info = pcall(C_TradeSkillUI.GetRecipeInfo, recipeID)
@@ -1038,6 +1146,13 @@ local function ScanCurrentTradeSkillRecipes(source)
                     end
                 end
             end
+            end
+        end
+
+        -- If every recipe returned belonged to a different profession, GetAllRecipeIDs()
+        -- was still serving stale data from the previously open profession window.
+        if foreignRecipeCount > 0 and #recipes == 0 then
+            return nil, {}
         end
 
     -- 2. Legacy GetTradeSkillInfo Path
@@ -1111,7 +1226,7 @@ local function ScanCurrentTradeSkillRecipes(source)
         end
     end
 
-    return tostring(professionName), recipes, skillRank, skillMax
+    return tostring(professionName), recipes, skillRank, skillMax, isCompleteScan
 end
 
 local scanInProgress = false
@@ -1120,59 +1235,91 @@ local announcedScans = {}
 -- source: "craft" (Craft window), "trade" (trade-skill window) or nil (either).
 -- Opening a profession expands its collapsed headers, and expanding them fires CRAFT_UPDATE or
 -- TRADE_SKILL_UPDATE again, which would start another scan. Those events arrive after the scan has
--- returned, so the in-progress flag alone does not stop the loop. A short per-source debounce does.
+-- returned, so the in-progress flag alone does not stop the loop. A short per-source+profession
+-- debounce stops event loops without blocking rapid switching between different professions.
 local SCAN_DEBOUNCE_SECONDS = 2
 local lastScanAt = {}
 
-function MarketSync.RefreshKnownCraftingRecipes(source)
+function MarketSync.RefreshKnownCraftingRecipes(source, force)
     if scanInProgress then return false end
     local now = type(GetTime) == "function" and GetTime() or nil
     local sourceKey = source or "unknown"
-    if now and lastScanAt[sourceKey] and now - lastScanAt[sourceKey] < SCAN_DEBOUNCE_SECONDS then
+    local openProf = (source == "craft" and GetOpenCraftProfessionName())
+        or GetOpenTradeSkillProfessionName()
+        or (source == nil and GetOpenCraftProfessionName())
+    local debounceKey = sourceKey .. ":" .. tostring(openProf or "none")
+    if not force and now and openProf and lastScanAt[debounceKey] and now - lastScanAt[debounceKey] < SCAN_DEBOUNCE_SECONDS then
         return false
     end
-    if now then lastScanAt[sourceKey] = now end
     scanInProgress = true
-    local ok, professionName, recipes, rank, maxRank = pcall(ScanCurrentTradeSkillRecipes, source)
+    local ok, professionName, recipes, rank, maxRank, isCompleteScan = pcall(ScanCurrentTradeSkillRecipes, source)
     scanInProgress = false
     MarketSync.RefreshKnownProfessionCache()
 
     if not ok or not professionName then
         return false
     end
+    if now then
+        lastScanAt[sourceKey .. ":" .. tostring(professionName)] = now
+    end
 
     local store = GetKnownCraftingStore()
     store.__clientExpansion = CLIENT_EXPANSION_LEVEL
     store.__faction = type(UnitFactionGroup) == "function" and UnitFactionGroup("player") or nil
 
-    -- Recipes are never unlearned while a profession is kept, so a scan that
-    -- sees fewer rows (search text, "Have Materials" filter) only adds to the
-    -- saved list instead of shrinking it.
+    -- Prune any stray cached professions this character does not actually know
+    -- (for example, an Enchanting profession previously captured from a chat link).
+    local liveSet, hasLiveSnapshot = GetPlayerProfessionSet()
+    if hasLiveSnapshot then
+        for cachedName, payload in pairs(store) do
+            if type(cachedName) == "string" and cachedName:sub(1, 2) ~= "__" and type(payload) == "table" then
+                local norm = NormalizeProfessionName(cachedName)
+                if norm and not liveSet[norm] and norm ~= professionName then
+                    store[cachedName] = nil
+                end
+            end
+        end
+    end
+
+    -- Legacy and filtered scans can miss recipes hidden by search text or
+    -- "Have Materials", so they merge with prior saved recipes. Complete,
+    -- unfiltered C_TradeSkillUI scans are authoritative and replace the saved
+    -- list so any stale/cross-profession entries self-heal.
     local previous = store[professionName]
     local merged, index, added = {}, {}, 0
     local hadPrevious = type(previous) == "table"
         and tonumber(previous.cacheVersion) == CRAFT_RECIPE_CACHE_VERSION
         and type(previous.recipes) == "table"
+    local prevCount = hadPrevious and #previous.recipes or 0
+    local replacePrevious = isCompleteScan and #(recipes or {}) > 0
     local function Key(r) return tostring(r.outputItemID) .. ":" .. tostring(r.name) end
+    local prevKeys = {}
     if hadPrevious then
         for _, r in ipairs(previous.recipes) do
-            if type(r) == "table" and not index[Key(r)] then
-                merged[#merged + 1] = r
-                index[Key(r)] = #merged
+            if type(r) == "table" then
+                prevKeys[Key(r)] = true
+                if not replacePrevious and not index[Key(r)] then
+                    merged[#merged + 1] = r
+                    index[Key(r)] = #merged
+                end
             end
         end
     end
     for _, r in ipairs(recipes or {}) do
-        local at = index[Key(r)]
+        local k = Key(r)
+        local at = index[k]
         if at then
             merged[at] = r
         else
             merged[#merged + 1] = r
-            index[Key(r)] = #merged
-            added = added + 1
+            index[k] = #merged
+            if not prevKeys[k] then
+                added = added + 1
+            end
         end
     end
     if not hadPrevious then added = #merged end
+    local removed = replacePrevious and math.max(0, prevCount - #merged) or 0
 
     store[professionName] = {
         cacheVersion = CRAFT_RECIPE_CACHE_VERSION,
@@ -1182,19 +1329,44 @@ function MarketSync.RefreshKnownCraftingRecipes(source)
         skillMax = maxRank or (hadPrevious and previous.skillMax) or nil,
         lastSeen = #(recipes or {}),
         lastAdded = added,
+        scanVerified = replacePrevious or nil,
     }
     if professionName == "First Aid (Health)" then
         store["First Aid"] = store[professionName]
     end
 
     -- One confirmation per profession per session, and again whenever a
-    -- later scan finds recipes the saved list did not have.
-    if #merged > 0 and (not announcedScans[professionName] or added > 0)
+    -- later scan finds new recipes or self-heals stale/leaked entries.
+    if #merged > 0 and (not announcedScans[professionName] or added > 0 or removed > 0)
         and MarketSync.OnProfessionScanned then
         announcedScans[professionName] = true
         pcall(MarketSync.OnProfessionScanned, professionName, #merged, hadPrevious and added or 0, source)
     end
     return #merged > 0
+end
+
+function MarketSync.ClearKnownCraftingRecipes(characterKey)
+    local currentKey = GetCraftingCharacterKey()
+    local targetKey = characterKey or currentKey
+    if not targetKey then return false end
+    local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
+    local byChar = (realmDB and realmDB.KnownCraftingRecipesByCharacter)
+        or (MarketSyncDB and MarketSyncDB.KnownCraftingRecipesByCharacter)
+    if type(byChar) == "table" then
+        byChar[targetKey] = {
+            __cacheVersion = CRAFT_RECIPE_CACHE_VERSION,
+            __clientExpansion = CLIENT_EXPANSION_LEVEL,
+            __faction = type(UnitFactionGroup) == "function" and UnitFactionGroup("player") or nil,
+        }
+    end
+    if not characterKey or characterKey == currentKey then
+        lastScanAt = {}
+        announcedScans = {}
+    end
+    if MarketSync.RefreshProcessingProfessionPanels then
+        pcall(MarketSync.RefreshProcessingProfessionPanels)
+    end
+    return true
 end
 
 function MarketSync.IsProfessionResyncInProgress()
@@ -1266,7 +1438,7 @@ function MarketSync.ResyncProfessionCache(onComplete)
     local scannedNow = 0
     local openProfession = GetOpenTradeSkillProfessionName() or GetOpenCraftProfessionName()
     if openProfession and IsCraftingProfessionName(openProfession) then
-        local ok, refreshed = pcall(MarketSync.RefreshKnownCraftingRecipes)
+        local ok, refreshed = pcall(MarketSync.RefreshKnownCraftingRecipes, nil, true)
         if ok and refreshed == true then
             scannedNow = 1
         end
@@ -1389,10 +1561,17 @@ function MarketSync.GetProfessionScanStatus(characterKey)
                 if not row.rank then row.rank = row.scannedRank end
                 local rankUp = isCurrent and liveInfo.rank and row.scannedRank
                     and liveInfo.rank > row.scannedRank
+                local hasExtraLegacy = (not payload.scanVerified)
+                    and tonumber(payload.lastSeen) and tonumber(payload.lastSeen) > 0
+                    and #payload.recipes > tonumber(payload.lastSeen)
                 if rankUp then
                     row.state = "stale"
                     row.hint = string.format("Skill went up since the scan (%d to %d). Reopen it to refresh.",
                         row.scannedRank, liveInfo.rank)
+                elseif hasExtraLegacy then
+                    row.state = "stale"
+                    row.hint = isCurrent and "Extra cached recipes detected. Reopen it to clean up."
+                        or "Extra cached recipes detected. Log in and reopen it."
                 elseif row.updatedAt > 0 and (now - row.updatedAt) > STALE_SCAN_SECONDS then
                     row.state = "stale"
                     row.hint = isCurrent and "Scanned over a week ago. Reopen it to refresh."
@@ -2992,6 +3171,127 @@ function MarketSync.GetCraftOutputForRecipeID(recipeID)
         end
     end
     return nil
+end
+
+function MarketSync.SearchCraftableRecipes(query, maxResults)
+    maxResults = math.max(1, tonumber(maxResults) or 60)
+    local raw = tostring(query or ""):match("^%s*(.-)%s*$")
+    local lower = string.lower(raw)
+    local linkedID = raw:match("|Hitem:(%d+):") or raw:match("item:(%d+)")
+    local numericID = tonumber(linkedID or raw)
+
+    local byID = {}
+    local function Register(recipe, professionName, priority, known)
+        if type(recipe) ~= "table" then return end
+        local id = tonumber(recipe.outputItemID)
+        if not id or id <= 0 then return end
+        local existing = byID[id]
+        if existing and existing.priority <= priority then return end
+
+        local name = recipe.name
+        if (not name or name == "") and MarketSync.GetItemInfo then
+            name = MarketSync.GetItemInfo(id)
+        end
+        if (not name or name == "") and MarketSyncDB and MarketSyncDB.ItemInfoCache and MarketSyncDB.ItemInfoCache[id] then
+            name = MarketSyncDB.ItemInfoCache[id].n
+        end
+        name = tostring(name or ("Item #" .. id))
+        byID[id] = {
+            itemID = id,
+            name = name,
+            lowerName = string.lower(name),
+            profession = tostring(professionName or "Craft"),
+            lowerProf = string.lower(tostring(professionName or "")),
+            recipe = recipe,
+            priority = priority,
+            known = known == true,
+        }
+    end
+
+    -- 1. Current character's scanned recipes
+    local store = GetKnownCraftingStore()
+    if type(store) == "table" then
+        for profName, profData in pairs(store) do
+            if type(profData) == "table" and type(profData.recipes) == "table" then
+                for _, r in ipairs(profData.recipes) do
+                    Register(r, profName, 1, true)
+                end
+            end
+        end
+    end
+
+    -- 2. Realm-wide / alt character recipes
+    local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
+    if realmDB and type(realmDB.KnownCraftingRecipes) == "table" then
+        for _, charProfs in pairs(realmDB.KnownCraftingRecipes) do
+            if type(charProfs) == "table" then
+                for pName, pData in pairs(charProfs) do
+                    if type(pData) == "table" and type(pData.recipes) == "table" then
+                        for _, r in ipairs(pData.recipes) do
+                            Register(r, pName, 2, true)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 3. Intermediate recipes (smelting, cloth bolts, etc.)
+    if type(MarketSync.IntermediateRecipes) == "table" then
+        for _, r in pairs(MarketSync.IntermediateRecipes) do
+            Register(r, r.profession or "Intermediate", 3, false)
+        end
+    end
+
+    -- 4. Built-in CraftingData catalog
+    if type(MarketSync.CraftingData) == "table" then
+        for pName, recipes in pairs(MarketSync.CraftingData) do
+            if type(recipes) == "table" then
+                for _, r in ipairs(recipes) do
+                    Register(r, pName, 4, false)
+                end
+            end
+        end
+    end
+
+    local matches = {}
+    for _, entry in pairs(byID) do
+        local score = nil
+        if lower == "" then
+            score = 3
+        elseif numericID and entry.itemID == numericID then
+            score = 0
+        elseif entry.lowerName == lower then
+            score = 1
+        elseif entry.lowerName:sub(1, #lower) == lower then
+            score = 2
+        elseif entry.lowerName:find(lower, 1, true) then
+            score = 3
+        elseif entry.lowerProf:find(lower, 1, true) then
+            score = 4
+        elseif numericID and tostring(entry.itemID):find(tostring(numericID), 1, true) then
+            score = 5
+        end
+        if score then
+            entry.score = score
+            matches[#matches + 1] = entry
+        end
+    end
+
+    table.sort(matches, function(a, b)
+        if a.score ~= b.score then return a.score < b.score end
+        if a.priority ~= b.priority then return a.priority < b.priority end
+        if a.lowerName ~= b.lowerName then return a.lowerName < b.lowerName end
+        return a.itemID < b.itemID
+    end)
+
+    local totalMatches = #matches
+    if #matches > maxResults then
+        local trimmed = {}
+        for i = 1, maxResults do trimmed[i] = matches[i] end
+        return trimmed, totalMatches
+    end
+    return matches, totalMatches
 end
 
 -- ================================================================

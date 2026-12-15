@@ -214,8 +214,8 @@ RenderSwarmUI = function()
 
     local sortedPeers = {}
     for peer, info in pairs(MarketSync.SwarmPeers) do
-        -- Expire silent queue entries, including our own completed activity.
-        if now - info.time > 300 then
+        -- Expire silent queue entries after 7 minutes (> max 330s periodic ADV + retry headroom).
+        if now - info.time > 420 then
             MarketSync.SwarmPeers[peer] = nil
         else
             table.insert(sortedPeers, { name = peer, status = info.status, time = info.time })
@@ -236,7 +236,7 @@ RenderSwarmUI = function()
         if statusText == "Waiting" then return 4 end
         if string.find(statusText, "Blocked", 1, true) then return 4 end
         if statusText == "Ready" then return 3 end
-        if string.find(statusText, "Version Mismatch", 1, true) then return 2 end
+        if string.find(statusText, "Version Mismatch", 1, true) or string.find(statusText, "Update Required", 1, true) then return 2 end
         if statusText == "Error" then return 2 end
         if string.find(statusText, "Paused", 1, true) then return 2 end
         if statusText == "Idle" then return 1 end
@@ -259,7 +259,7 @@ RenderSwarmUI = function()
         if statusText == "Waiting" then return "|cffff8800" end
         if string.find(statusText, "Blocked", 1, true) then return "|cffffaa00" end
         if statusText == "Ready" then return "|cffffffff" end
-        if string.find(statusText, "Version Mismatch", 1, true) then return "|cffff4444" end
+        if string.find(statusText, "Version Mismatch", 1, true) or string.find(statusText, "Update Required", 1, true) then return "|cffff4444" end
         if statusText == "Error" then return "|cffff0000" end
         if string.find(statusText, "Paused", 1, true) then return "|cffff8800" end
         if statusText == "Disabled" then return "|cff666666" end

@@ -157,7 +157,8 @@ local function CreateCraftingTreeFrame()
 
     local treeHint = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     treeHint:SetPoint("TOPLEFT", presetBg, "BOTTOMLEFT", 9, -7)
-    treeHint:SetText("Uncheck Buy to provide your own materials. Check Craft to show ingredients.")
+    treeHint:SetText("Left-click an item to toggle Craft / Buy. Right-click an item to toggle Provide (supply yourself).")
+    f.treeHint = treeHint
 
     local pLabel = presetBg:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     pLabel:SetPoint("LEFT", 10, 0)
@@ -271,7 +272,7 @@ local function CreateCraftingTreeFrame()
     -- Action Buttons (Bottom Bar)
     local btnHeight = isLegacy and 20 or 27
     local btnExport = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    btnExport:SetSize(205, btnHeight); btnExport:SetPoint("BOTTOMLEFT", leftMargin, bottomBtnY); btnExport:SetText("Export checked to Shopping")
+    btnExport:SetSize(205, btnHeight); btnExport:SetPoint("BOTTOMLEFT", leftMargin, bottomBtnY); btnExport:SetText("Export Buy to Shopping")
     btnExport:SetScript("OnClick", function()
         if f.currentRecipe then
             local rName = f.currentRecipe.name or "Craft Mats"
@@ -357,54 +358,42 @@ local function CreateCraftingTreeFrame()
     local function GetRow(index)
         local row = f.rowPool[index]
         if not row then
-            row = CreateFrame("Frame", nil, scrollContent)
+            row = CreateFrame("Button", nil, scrollContent)
+            row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
             local background = row:CreateTexture(nil, "BACKGROUND")
             background:SetAllPoints(row)
             row.background = background
+
+            local highlight = row:CreateTexture(nil, "HIGHLIGHT")
+            highlight:SetAllPoints(row)
+            highlight:SetTexture("Interface\\Buttons\\UI-Listbox-Highlight")
+            if highlight.SetBlendMode then highlight:SetBlendMode("ADD") end
+            if highlight.SetAlpha then highlight:SetAlpha(0.20) end
+            row.highlight = highlight
 
             local tierText = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
             tierText:SetJustifyH("LEFT")
             tierText:SetWordWrap(false)
             row.tierText = tierText
 
-            local tierCheckText = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-            tierCheckText:SetPoint("RIGHT", row, "RIGHT", -32, 0)
-            tierCheckText:SetWidth(115)
-            tierCheckText:SetJustifyH("RIGHT")
-            tierCheckText:SetText("Craft these items")
-            row.tierCheckText = tierCheckText
-
-            local tierCheck = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
-            tierCheck:SetSize(20, 20)
-            tierCheck:SetPoint("RIGHT", row, "RIGHT", -8, 0)
-            row.tierCheck = tierCheck
+            local tierAction = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+            tierAction:SetSize(84, 18)
+            tierAction:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+            tierAction:SetNormalFontObject("GameFontNormalSmall")
+            tierAction:SetHighlightFontObject("GameFontHighlightSmall")
+            row.tierAction = tierAction
 
             local expand = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
             expand:SetSize(16, 18)
             expand:SetNormalFontObject("GameFontNormalSmall")
             row.expand = expand
 
-            -- Tree branch icon / bullet
+            -- Item icon
             local icon = row:CreateTexture(nil, "ARTWORK")
             icon:SetSize(19, 19)
             row.icon = icon
 
-            -- Interactive Craft Checkbox for craftables
-            local check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
-            check:SetSize(20, 20); check:SetPoint("LEFT", icon, "RIGHT", 4, 0)
-            row.check = check
-            local buyCheck = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
-            buyCheck:SetSize(18, 18)
-            buyCheck:SetPoint("RIGHT", row, "RIGHT", -3, 0)
-            buyCheck:SetScript("OnEnter", function(button)
-                GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-                GameTooltip:SetText("Buy checked; provide yourself when unchecked")
-                GameTooltip:Show()
-            end)
-            buyCheck:SetScript("OnLeave", function() GameTooltip:Hide() end)
-            row.buyCheck = buyCheck
-
-            -- Main Item Text (Quantity + Name)
+            -- Main Item Text (Tag + Name + Quantity)
             local itemText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             itemText:SetJustifyH("LEFT")
             itemText:SetWordWrap(false)
@@ -412,7 +401,7 @@ local function CreateCraftingTreeFrame()
 
             -- Price & Comparison Details
             local detailText = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-            detailText:SetWidth(255)
+            detailText:SetWidth(275)
             detailText:SetJustifyH("RIGHT")
             detailText:SetWordWrap(false)
             row.detailText = detailText
@@ -549,14 +538,17 @@ local function CreateCraftingTreeFrame()
             row:SetPoint("TOPRIGHT", scrollContent, "TOPRIGHT", -6, curY)
 
             row.tierText:Hide()
-            row.tierCheckText:Hide()
-            row.tierCheck:Hide()
+            row.tierAction:Hide()
             row.expand:Hide()
             row.icon:Hide()
-            row.check:Hide()
             row.itemText:Hide()
             row.detailText:Hide()
-            row.buyCheck:Hide()
+            row:SetScript("OnClick", nil)
+            row:SetScript("OnEnter", nil)
+            row:SetScript("OnLeave", nil)
+            if row.highlight and row.highlight.SetAlpha then
+                row.highlight:SetAlpha(rowData.kind == "item" and 0.20 or 0)
+            end
             row.background:SetColorTexture(MarketSync.GetThemeColor(
                 rowData.kind == "group" and "header" or (i % 2 == 0 and "rowEven" or "rowOdd")))
 
@@ -564,17 +556,17 @@ local function CreateCraftingTreeFrame()
                 row:SetHeight(24)
                 row.tierText:ClearAllPoints()
                 row.tierText:SetPoint("LEFT", row, "LEFT", 10 + (rowData.depth * 12), 0)
-                row.tierText:SetPoint("RIGHT", row, "RIGHT", #rowData.craftableNodes > 0 and -154 or -10, 0)
+                row.tierText:SetPoint("RIGHT", row, "RIGHT", #rowData.craftableNodes > 0 and -100 or -10, 0)
                 row.tierText:SetText("|cffffd75e" .. rowData.title .. "|r")
                 row.tierText:Show()
                 if #rowData.craftableNodes > 0 then
-                    row.tierCheck:SetChecked(rowData.allCraft)
-                    row.tierCheck:Show()
-                    row.tierCheckText:Show()
-                    row.tierCheck:SetScript("OnClick", function(check)
-                        local shouldCraft = check:GetChecked() == true
+                    row.tierAction:SetText(rowData.allCraft and "Buy Tier" or "Craft Tier")
+                    row.tierAction:Show()
+                    row.tierAction:SetScript("OnClick", function()
+                        local shouldCraft = not rowData.allCraft
                         for _, craftNode in ipairs(rowData.craftableNodes) do
                             self.userOverrides[craftNode.itemID] = shouldCraft
+                            self.selectedBuys[craftNode.itemID] = true
                             self.expandedNodes[craftNode.itemID] = shouldCraft
                         end
                         self:RefreshTree()
@@ -594,11 +586,8 @@ local function CreateCraftingTreeFrame()
             else
             local node = rowData.node
             local depth = rowData.depth
+            local isProvided = (not node.chooseCraft) and (self.selectedBuys[node.itemID] == false)
             row:SetHeight(28)
-            row.check:Show()
-            row.itemText:ClearAllPoints()
-            row.itemText:SetPoint("LEFT", row.check, "RIGHT", 6, 0)
-            row.itemText:SetPoint("RIGHT", row.detailText, "LEFT", -10, 0)
 
             local indentX = depth * 16
             if node.chooseCraft and node.subMats and #node.subMats > 0 then
@@ -615,6 +604,10 @@ local function CreateCraftingTreeFrame()
             row.icon:SetPoint("LEFT", row, "LEFT", indentX + 18, 0)
             row.icon:Show()
 
+            row.itemText:ClearAllPoints()
+            row.itemText:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+            row.itemText:SetPoint("RIGHT", row.detailText, "LEFT", -10, 0)
+
             -- Item texture
             local itemTexture = MarketSync.GetItemIcon and MarketSync.GetItemIcon(node.itemID)
             if not itemTexture and MarketSync.GetItemInfo then
@@ -623,32 +616,44 @@ local function CreateCraftingTreeFrame()
             row.icon:SetTexture(itemTexture or "Interface\\Icons\\INV_Misc_QuestionMark")
 
             -- Item Text
-            local nameColor = node.chooseCraft and "|cff00ffff" or "|cffffffff"
+            local nameColor = node.chooseCraft and "|cff00ffff" or (isProvided and "|cff999999" or "|cffffffff")
             local sourceTag = node.chooseCraft and "|cff00ffff[CRAFT]|r "
-                or (self.selectedBuys[node.itemID] == false and "|cffaaaaff[PROVIDE]|r "
+                or (isProvided and "|cffaaaaff[PROVIDE]|r "
                 or (node.isVendor and "|cff00ffcc[BUY VENDOR]|r " or "|cffffd75e[BUY AH]|r "))
             row.itemText:SetText(string.format("%s%s%s x%d|r", sourceTag, nameColor, node.name, node.qty))
 
-            -- Checkbox logic for craftable intermediate
-            if node.canCraft then
-                row.check:SetChecked(node.chooseCraft == true)
-                row.check:SetScript("OnLeave", function() GameTooltip:Hide() end)
-                row.check:SetScript("OnClick", function(chk)
-                    local shouldCraft = chk:GetChecked() == true
-                    f.userOverrides[node.itemID] = shouldCraft
-                    f.expandedNodes[node.itemID] = shouldCraft
-                    f:RefreshTree()
-                end)
-                if not node.chooseCraft then
-                    row.buyCheck:SetChecked(self.selectedBuys[node.itemID] ~= false)
-                    row.buyCheck:Show()
+            -- Left-click: toggle Craft / Buy; Right-click: toggle Provide
+            row:SetScript("OnClick", function(_, mouseButton)
+                if mouseButton == "RightButton" then
+                    if isProvided then
+                        self.selectedBuys[node.itemID] = true
+                    else
+                        if node.canCraft then
+                            self.userOverrides[node.itemID] = false
+                            self.expandedNodes[node.itemID] = false
+                        end
+                        self.selectedBuys[node.itemID] = false
+                    end
+                else
+                    if node.canCraft then
+                        local shouldCraft = not node.chooseCraft
+                        self.userOverrides[node.itemID] = shouldCraft
+                        self.selectedBuys[node.itemID] = true
+                        self.expandedNodes[node.itemID] = shouldCraft
+                    else
+                        self.selectedBuys[node.itemID] = true
+                    end
                 end
+                self:RefreshTree()
+            end)
 
-                -- Show the selected method and make the cheaper alternative explicit.
+            -- Detail text & rich hover tooltip
+            if node.canCraft then
                 local buyStr = FormatMoney(node.directTotalPrice)
                 local craftStr = FormatMoney(node.craftTotalPrice or 0)
                 local craftDelta = (node.directTotalPrice or 0) - (node.craftTotalPrice or 0)
-                local choice = node.chooseCraft and ("Craft " .. craftStr) or ("Buy " .. buyStr)
+                local choice = node.chooseCraft and ("Craft " .. craftStr)
+                    or (isProvided and ("Provide (Buy " .. buyStr .. ")") or ("Buy " .. buyStr))
                 if craftDelta > 0 then
                     row.detailText:SetText(choice .. " |cff888888· Craft cheaper by " .. FormatMoney(craftDelta) .. "|r")
                 elseif craftDelta < 0 then
@@ -657,8 +662,8 @@ local function CreateCraftingTreeFrame()
                     row.detailText:SetText(choice .. " |cff888888· Same cost|r")
                 end
 
-                row.check:SetScript("OnEnter", function(check)
-                    GameTooltip:SetOwner(check, "ANCHOR_RIGHT")
+                row:SetScript("OnEnter", function(btn)
+                    GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
                     GameTooltip:SetText("Choose how to get " .. tostring(node.name), 1, 1, 1)
                     GameTooltip:AddLine("Buy finished item: " .. buyStr, 0.9, 0.9, 0.9, true)
                     GameTooltip:AddLine("Craft from ingredients: " .. craftStr, 0.9, 0.9, 0.9, true)
@@ -669,40 +674,37 @@ local function CreateCraftingTreeFrame()
                     else
                         GameTooltip:AddLine("Both choices cost the same.", 0.8, 0.8, 0.8, true)
                     end
-                    GameTooltip:AddLine("Checked: craft and show inputs. Unchecked: use this item directly; child inputs leave the active plan.", 0.8, 0.8, 0.8, true)
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddLine("|cff00ff00Left-Click|r: Toggle Craft / Buy", 0.85, 0.85, 0.85)
+                    GameTooltip:AddLine("|cffffd100Right-Click|r: Toggle Provide (supply yourself)", 0.85, 0.85, 0.85)
                     GameTooltip:Show()
                 end)
             else
-                row.check:SetChecked(self.selectedBuys[node.itemID] ~= false)
-                row.check:SetScript("OnEnter", function(check)
-                    GameTooltip:SetOwner(check, "ANCHOR_RIGHT")
-                    GameTooltip:SetText("Buy checked; provide yourself when unchecked")
-                    GameTooltip:Show()
-                end)
-                row.check:SetScript("OnLeave", function() GameTooltip:Hide() end)
-                row.check:SetScript("OnClick", function(chk)
-                    self.selectedBuys[node.itemID] = chk:GetChecked() == true
-                    self:RefreshTree()
-                end)
-
-                -- Raw material detail
                 if node.directUnitPrice and node.directUnitPrice > 0 then
                     local costStr = FormatMoney(node.effectiveTotalPrice)
                     local unitStr = FormatMoney(node.effectiveUnitPrice)
-                    row.detailText:SetText(string.format("%s |cff888888(%s ea)|r", costStr, unitStr))
+                    if isProvided then
+                        row.detailText:SetText(string.format("|cff888888Provided · %s (%s ea)|r", costStr, unitStr))
+                    else
+                        row.detailText:SetText(string.format("%s |cff888888(%s ea)|r", costStr, unitStr))
+                    end
                 else
-                    row.detailText:SetText("|cffffaa00Price unavailable|r")
+                    row.detailText:SetText(isProvided and "|cff888888Provided|r" or "|cffffaa00Price unavailable|r")
                 end
-            end
 
-            row.buyCheck:SetScript("OnClick", function(chk)
-                self.selectedBuys[node.itemID] = chk:GetChecked() == true
-                self:RefreshTree()
-            end)
+                row:SetScript("OnEnter", function(btn)
+                    GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
+                    GameTooltip:SetText(tostring(node.name), 1, 1, 1)
+                    GameTooltip:AddLine("|cff00ff00Left-Click|r: Mark as Buy", 0.85, 0.85, 0.85)
+                    GameTooltip:AddLine("|cffffd100Right-Click|r: Toggle Provide (supply yourself)", 0.85, 0.85, 0.85)
+                    GameTooltip:Show()
+                end)
+            end
+            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
             row.detailText:Show()
             row.detailText:ClearAllPoints()
-            row.detailText:SetPoint("RIGHT", row, "RIGHT", row.buyCheck:IsShown() and -25 or -8, 0)
+            row.detailText:SetPoint("RIGHT", row, "RIGHT", -8, 0)
             row.itemText:Show()
             row:Show()
             curY = curY - 28
@@ -909,7 +911,7 @@ local function InitClassicTradeSkillHook()
     local btnBreakdown = CreateFrame("Button", nil, infoFrame, "UIPanelButtonTemplate")
     btnBreakdown:SetSize(96, 18)
     btnBreakdown:SetPoint("TOPRIGHT", infoFrame, "TOPRIGHT", 0, 0)
-    btnBreakdown:SetText("Breakdown ▼")
+    btnBreakdown:SetText("Breakdown")
     btnBreakdown:SetNormalFontObject("GameFontNormalSmall")
     btnBreakdown:SetHighlightFontObject("GameFontHighlightSmall")
     btnBreakdown:SetScript("OnClick", function()
@@ -1157,7 +1159,7 @@ local function InitClassicTradeSkillHook()
             btnBreakdown:ClearAllPoints()
             btnBreakdown:SetPoint("TOPLEFT", infoFrame, "TOPLEFT", 0, -textHeight - 4)
             btnBreakdown:SetSize(96, 18)
-            btnBreakdown:SetText("Breakdown ▼")
+            btnBreakdown:SetText("Breakdown")
             btnBreakdown:Show()
 
             btnCraftList:ClearAllPoints()
@@ -1265,21 +1267,22 @@ local function InitModernProfessionsHook()
 
     infoFrame.costLabel = infoFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     infoFrame.costLabel:SetPoint("TOPLEFT", infoFrame, "TOPLEFT", 0, 0)
-    infoFrame.costLabel:SetWidth(225)
+    infoFrame.costLabel:SetWidth(330)
     infoFrame.costLabel:SetJustifyH("LEFT")
 
     infoFrame.groundUpLabel = infoFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     infoFrame.groundUpLabel:SetPoint("TOPLEFT", infoFrame.costLabel, "BOTTOMLEFT", 0, -3)
+    infoFrame.groundUpLabel:SetWidth(330)
     infoFrame.groundUpLabel:SetJustifyH("LEFT")
 
     infoFrame.profitLabel = infoFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     infoFrame.profitLabel:SetPoint("TOPLEFT", infoFrame.groundUpLabel, "BOTTOMLEFT", 0, -3)
+    infoFrame.profitLabel:SetWidth(330)
     infoFrame.profitLabel:SetJustifyH("LEFT")
 
     local btnBreakdown = CreateFrame("Button", nil, infoFrame, "UIPanelButtonTemplate")
-    btnBreakdown:SetSize(96, 18)
-    btnBreakdown:SetPoint("TOPRIGHT", infoFrame, "TOPRIGHT", 0, 0)
-    btnBreakdown:SetText("Breakdown ▼")
+    btnBreakdown:SetSize(86, 20)
+    btnBreakdown:SetText("Breakdown")
     btnBreakdown:SetNormalFontObject("GameFontNormalSmall")
     btnBreakdown:SetHighlightFontObject("GameFontHighlightSmall")
     btnBreakdown:SetScript("OnClick", function()
@@ -1292,8 +1295,8 @@ local function InitModernProfessionsHook()
     infoFrame.btnBreakdown = btnBreakdown
 
     local btnCraftList = CreateFrame("Button", nil, infoFrame, "UIPanelButtonTemplate")
-    btnCraftList:SetSize(96, 18)
-    btnCraftList:SetPoint("TOPRIGHT", btnBreakdown, "BOTTOMRIGHT", 0, -2)
+    btnCraftList:SetSize(86, 20)
+    btnCraftList:SetPoint("LEFT", btnBreakdown, "RIGHT", 6, 0)
     btnCraftList:SetText("+ Craft List")
     btnCraftList:SetNormalFontObject("GameFontNormalSmall")
     btnCraftList:SetScript("OnClick", function()
@@ -1396,22 +1399,48 @@ local function InitModernProfessionsHook()
         else
             infoFrame.groundUpLabel:SetText("Ground-Up: " .. groundUpStr)
         end
-        infoFrame.profitLabel:SetWidth(300)
+        local function IsWidgetShown(w)
+            return type(w) == "table" and type(w.IsShown) == "function" and w:IsShown()
+        end
+        local enchantType = Enum and Enum.TradeskillRecipeType and Enum.TradeskillRecipeType.Enchant
+        local hasEnchantSlot = IsWidgetShown(schematicForm.enchantSlot)
+            or IsWidgetShown(schematicForm.EnchantSlot)
+            or IsWidgetShown(schematicForm.salvageSlot)
+            or (enchantType and schematic and schematic.recipeType == enchantType)
+            or ((not outputItemID or outputItemID <= 0) and tostring(recipeInfo.name or ""):match("^Enchant "))
+
+        local blockWidth = hasEnchantSlot and 196 or 330
+        infoFrame:SetWidth(blockWidth)
+        infoFrame.costLabel:SetWidth(blockWidth)
+        infoFrame.groundUpLabel:SetWidth(blockWidth)
+        infoFrame.profitLabel:SetWidth(blockWidth)
         infoFrame.profitLabel:SetText(FormatProfessionProfit(profitData, cost, outputItemID))
         infoFrame.profitLabel:Show()
         local profitHeight = infoFrame.profitLabel.GetStringHeight and infoFrame.profitLabel:GetStringHeight() or 24
-        infoFrame:SetHeight(math.max(54, 32 + profitHeight))
+        infoFrame:SetHeight(math.max(76, 34 + profitHeight + 28))
 
         infoFrame:ClearAllPoints()
         local reagents = schematicForm.Reagents
+        local optionalReagents = schematicForm.OptionalReagents
+        local anchor = (IsWidgetShown(optionalReagents)
+            and not DependsOnRegion(optionalReagents, infoFrame)) and optionalReagents or reagents
         if AuctionatorCraftingInfoProfessionsFrame and AuctionatorCraftingInfoProfessionsFrame:IsShown()
             and not DependsOnRegion(AuctionatorCraftingInfoProfessionsFrame, infoFrame) then
             infoFrame:SetPoint("TOPLEFT", AuctionatorCraftingInfoProfessionsFrame, "BOTTOMLEFT", 0, -4)
-        elseif reagents and not DependsOnRegion(reagents, infoFrame) then
-            infoFrame:SetPoint("TOPLEFT", reagents, "BOTTOMLEFT", 0, -10)
+        elseif anchor and not DependsOnRegion(anchor, infoFrame) then
+            -- When an Enchant/Salvage target slot occupies the bottom-left below Reagents,
+            -- shift our cost & button block into the open right column beside that slot.
+            infoFrame:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", hasEnchantSlot and 168 or 0, -10)
         else
-            infoFrame:SetPoint("BOTTOMLEFT", schematicForm, "BOTTOMLEFT", 20, 20)
+            infoFrame:SetPoint("BOTTOMLEFT", schematicForm, "BOTTOMLEFT", hasEnchantSlot and 188 or 20, 16)
         end
+
+        -- Place Breakdown and + Craft List directly below the profit/ROI block so they
+        -- never collide with OutputText, RequiredTools, Description, or ROI text.
+        btnBreakdown:ClearAllPoints()
+        btnCraftList:ClearAllPoints()
+        btnBreakdown:SetPoint("TOPLEFT", infoFrame.profitLabel, "BOTTOMLEFT", 0, -6)
+        btnCraftList:SetPoint("LEFT", btnBreakdown, "RIGHT", 6, 0)
 
         infoFrame:Show()
     end

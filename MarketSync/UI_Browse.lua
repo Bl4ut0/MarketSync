@@ -57,6 +57,25 @@ local function NativeSubClassLabel(classID, subClassID, fallback)
     return fallback
 end
 
+local function WeaponSubCategory(name, subIDs)
+    local weaponNames = {
+        [0] = "One-Handed Axes", [1] = "Two-Handed Axes", [2] = "Bows", [3] = "Guns",
+        [4] = "One-Handed Maces", [5] = "Two-Handed Maces", [6] = "Polearms",
+        [7] = "One-Handed Swords", [8] = "Two-Handed Swords", [10] = "Staves",
+        [13] = "Fist Weapons", [14] = "Miscellaneous", [15] = "Daggers", [16] = "Thrown",
+        [18] = "Crossbows", [19] = "Wands", [20] = "Fishing Poles",
+    }
+    local children = {}
+    for _, subID in ipairs(subIDs) do
+        children[#children + 1] = {
+            nativeSubID = subID,
+            subID = subID,
+            fallback = weaponNames[subID] or ("Weapon " .. subID),
+        }
+    end
+    return { name = name, subIDs = subIDs, children = children }
+end
+
 -- ---- Money Formatter (colorized with g/s/c) ----
 local function FormatMoney(copper)
     if not copper or copper == 0 then return "|cff888888N/A|r" end
@@ -73,10 +92,10 @@ end
 -- ---- WoW Item Categories (matches native Auction House client) ----
 local CATEGORIES = {
     { name = "Weapons", locKey = "BROWSE_CAT_WEAPONS", classID = 2, subs = {
-        { name = "One-Handed",    subIDs = { 0, 4, 7, 13, 15 } },
-        { name = "Two-Handed",    subIDs = { 1, 5, 6, 8, 10 } },
-        { name = "Ranged",        subIDs = { 2, 3, 16, 18, 19 } },
-        { name = "Miscellaneous", nativeSubID = 14, subIDs = { 14, 20 } },
+        WeaponSubCategory("One-Handed", { 0, 4, 7, 13, 15 }),
+        WeaponSubCategory("Two-Handed", { 1, 5, 6, 8, 10 }),
+        WeaponSubCategory("Ranged", { 2, 3, 16, 18, 19 }),
+        WeaponSubCategory("Miscellaneous", { 14, 20 }),
     }},
     { name = "Armor", locKey = "BROWSE_CAT_ARMOR", classID = 4, subs = {
         { name = "Plate",         nativeSubID = 4, subIDs = { 4 } },
@@ -1570,8 +1589,10 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
         searchBox:SetText("")
         panel.activeCategory = nil
         panel.activeSubCategory = nil
+        panel.activeSubClassID = nil
         panel.activeSubIDs = nil
         panel.expandedCategory = nil
+        panel.expandedSubCategory = nil
         panel.minLevelFilter = nil
         panel.maxLevelFilter = nil
         panel.rarityFilter = nil
@@ -1754,7 +1775,9 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
     panel.filterChild = filterChild
     panel.filterButtons = {}
     panel.expandedCategory = nil
+    panel.expandedSubCategory = nil
     panel.activeSubCategory = nil
+    panel.activeSubClassID = nil
     local nativeCategoryButtons = {}
 
     local function MakeFilterButton(parentFrame, labelText, indent, yOff, btnWidth)
@@ -1769,9 +1792,9 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
                     type = isSub and "subCategory" or "category", name = labelText, selected = false,
                 })
                 if ok then
-                    native:SetSize(btnWidth or 132, FILTER_HEIGHT)
+                    native:SetSize(math.max(80, (btnWidth or 132) - indent), FILTER_HEIGHT)
                     native:ClearAllPoints()
-                    native:SetPoint("TOPLEFT", 2, -yOff)
+                    native:SetPoint("TOPLEFT", 2 + indent, -yOff)
                     function native:SetSelected(selected)
                         self.isSelected = selected
                         self.SelectedTexture:SetShown(selected)
@@ -1897,14 +1920,18 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
                     -- Toggle OFF: Clear filter and collapse
                     self.activeCategory = nil
                     self.expandedCategory = nil
+                    self.expandedSubCategory = nil
                     self.activeSubCategory = nil
+                    self.activeSubClassID = nil
                     self.activeSubIDs = nil
                 else
                     -- Toggle ON: Select and Expand
                     self.activeCategory = cat.classID
                     self.activeSubCategory = nil
+                    self.activeSubClassID = nil
                     self.activeSubIDs = nil
                     self.expandedCategory = cat.classID
+                    self.expandedSubCategory = nil
                 end
                 self:RebuildFilters()
                 self:RunSearch()
@@ -1920,23 +1947,58 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
                     local sbtn = MakeFilterButton(self.filterChild, subLabel, 12, y, btnWidth)
                     sbtn.classID = cat.classID
                     sbtn.subIDs = sub.subIDs
-                    local isSubSelected = (self.activeSubCategory == sub.name and self.activeCategory == cat.classID)
+                    local isSubSelected = (self.activeSubCategory == sub.name and self.activeCategory == cat.classID
+                        and self.activeSubClassID == nil)
+                    if not isSubSelected and sub.children and self.activeSubCategory == sub.name
+                        and self.activeCategory == cat.classID then
+                        for _, child in ipairs(sub.children) do
+                            if child.subID == self.activeSubClassID then
+                                isSubSelected = true
+                                break
+                            end
+                        end
+                    end
                     sbtn:SetSelected(isSubSelected)
 
                     sbtn:SetScript("OnClick", function()
                         if self.activeCategory == cat.classID and self.activeSubCategory == sub.name then
                             self.activeSubCategory = nil -- Toggle OFF (Revert to Parent)
+                            self.activeSubClassID = nil
                             self.activeSubIDs = nil
+                            self.expandedSubCategory = nil
                         else
                             self.activeCategory = cat.classID
                             self.activeSubCategory = sub.name
+                            self.activeSubClassID = nil
                             self.activeSubIDs = sub.subIDs
+                            self.expandedSubCategory = sub.children and sub.name or nil
                         end
                         self:RebuildFilters()
                         self:RunSearch()
                     end)
                     table.insert(self.filterButtons, sbtn)
                     y = y + filterStride
+
+                    if sub.children and self.expandedSubCategory == sub.name then
+                        for _, child in ipairs(sub.children) do
+                            local childLabel = NativeSubClassLabel(cat.classID, child.nativeSubID, child.fallback)
+                            local cbtn = MakeFilterButton(self.filterChild, childLabel, 24, y, btnWidth)
+                            cbtn.classID = cat.classID
+                            cbtn.subClassID = child.subID
+                            cbtn:SetSelected(self.activeSubClassID == child.subID and self.activeCategory == cat.classID)
+                            cbtn:SetScript("OnClick", function()
+                                self.activeCategory = cat.classID
+                                self.activeSubCategory = sub.name
+                                self.activeSubClassID = child.subID
+                                self.activeSubIDs = nil
+                                self.expandedSubCategory = sub.name
+                                self:RebuildFilters()
+                                self:RunSearch()
+                            end)
+                            table.insert(self.filterButtons, cbtn)
+                            y = y + filterStride
+                        end
+                    end
                 end
             end
         end
@@ -2569,7 +2631,9 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
                 end
                 if matchesCat then
                     local matchesSub = true
-                    if self.activeSubIDs then
+                    if self.activeSubClassID ~= nil then
+                        matchesSub = (item.subClassID == self.activeSubClassID)
+                    elseif self.activeSubIDs then
                         matchesSub = false
                         for _, sid in ipairs(self.activeSubIDs) do
                             if item.subClassID == sid then
