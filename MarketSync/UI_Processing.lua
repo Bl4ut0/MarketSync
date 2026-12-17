@@ -223,12 +223,22 @@ local function ExpectedQuantityText(value)
     return string.format("%.1f", amount)
 end
 
+local function ProfitHex(value, zeroIsGain)
+    if MarketSync.GetProfitColorHex then
+        return MarketSync.GetProfitColorHex(value, zeroIsGain)
+    end
+    local v = tonumber(value) or 0
+    if v > 0 or (v == 0 and zeroIsGain) then return "|cff00ff00" end
+    if v < 0 then return "|cffff4444" end
+    return "|cff888888"
+end
+
 local function FormatDelta(deltaCopper)
     local v = tonumber(deltaCopper)
     if not v then return "|cff888888-|r" end
     local absText = MoneyText(math.abs(v))
-    if v >= 0 then return "|cff00ff00+" .. absText .. "|r" end
-    return "|cffff4444-" .. absText .. "|r"
+    if v >= 0 then return ProfitHex(1, true) .. "+" .. absText .. "|r" end
+    return ProfitHex(-1, false) .. "-" .. absText .. "|r"
 end
 
 local function ColorLabel(text)
@@ -240,7 +250,7 @@ local function ColorInfo(text)
 end
 
 local function ColorGood(text)
-    return "|cff00ff00" .. tostring(text or "") .. "|r"
+    return ProfitHex(1, true) .. tostring(text or "") .. "|r"
 end
 
 local function ColorWarn(text)
@@ -248,7 +258,7 @@ local function ColorWarn(text)
 end
 
 local function ColorBad(text)
-    return "|cffff4444" .. tostring(text or "") .. "|r"
+    return ProfitHex(-1, false) .. tostring(text or "") .. "|r"
 end
 
 local function ColorMuted(text)
@@ -2253,7 +2263,7 @@ function MarketSync.CreateProcessingPanel(parent)
             local pctLabel = ""
             if roiPct then
                 local sign = (roiPct >= 0) and "+" or ""
-                pctColor = (roiPct >= 0) and "|cff00ff00" or "|cffff2020"
+                pctColor = ProfitHex(roiPct, true)
                 pctLabel = " " .. pctColor .. "(" .. sign .. roiPct .. "%)|r"
             end
 
@@ -2271,10 +2281,10 @@ function MarketSync.CreateProcessingPanel(parent)
                 status = "|cff888888NO AH|r"
                 statusRank = 1
             elseif delta >= 0 then
-                status = "|cff00ff00GOOD|r"
+                status = ColorGood("GOOD")
                 statusRank = 3
             else
-                status = "|cffff4444MISS|r"
+                status = ColorBad("MISS")
                 statusRank = 0
             end
 
@@ -2453,9 +2463,9 @@ function MarketSync.CreateProcessingPanel(parent)
             local pctLabel = ""
             if profitPct and not missingPrice then
                 if profitPct >= 0 then
-                    pctLabel = " |cff00ff00(+" .. profitPct .. "%)|r"
+                    pctLabel = " " .. ProfitHex(1, true) .. "(+" .. profitPct .. "%)|r"
                 else
-                    pctLabel = " |cffff2020(" .. profitPct .. "%)|r"
+                    pctLabel = " " .. ProfitHex(-1, false) .. "(" .. profitPct .. "%)|r"
                 end
             end
 
@@ -2471,10 +2481,10 @@ function MarketSync.CreateProcessingPanel(parent)
                 status = "|cffffaa00STALE|r"
                 statusRank = 2
             elseif (useVendor and c.vendorMeetsMargin) or (not useVendor and c.meetsMargin) then
-                status = "|cff00ff00GOOD|r"
+                status = ColorGood("GOOD")
                 statusRank = 3
             else
-                status = "|cffff4444MISS|r"
+                status = ColorBad("MISS")
                 statusRank = 0
             end
             local roiText = (profitPct and pctLabel ~= "") and pctLabel:gsub("[%(%)]", ""):gsub("^ ", "") or "-"

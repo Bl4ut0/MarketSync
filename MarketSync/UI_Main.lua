@@ -1279,6 +1279,70 @@ local function CreateMainFrame()
         if MarketSyncDB then self:SetChecked(MarketSyncDB.EnableChatPriceCheck ~= false) end
     end)
 
+    local chkRecipeArrows = CreateCheckbox(boxAH, chkPriceCheck, "BOTTOMLEFT",
+        "Recipe Profit Arrows", "Show 1-3 green/red ROI arrows on each recipe row in the Professions list (direct AH material cost). Hover for details.")
+    chkRecipeArrows:SetScript("OnClick", function(self)
+        MarketSyncDB.ShowRecipeListArrows = self:GetChecked()
+        if MarketSync.RefreshCraftingInfoUI then MarketSync.RefreshCraftingInfoUI() end
+    end)
+    chkRecipeArrows:SetScript("OnShow", function(self)
+        if MarketSyncDB then self:SetChecked(MarketSyncDB.ShowRecipeListArrows ~= false) end
+    end)
+
+    local chkRecipeGold = CreateCheckbox(boxAH, chkRecipeArrows, "BOTTOMLEFT",
+        "Recipe List Gold Profit", "Show direct AH gold profit on the right edge of each recipe row in the Professions list.")
+    chkRecipeGold:SetScript("OnClick", function(self)
+        MarketSyncDB.ShowRecipeListGold = self:GetChecked()
+        if MarketSync.RefreshCraftingInfoUI then MarketSync.RefreshCraftingInfoUI() end
+    end)
+    chkRecipeGold:SetScript("OnShow", function(self)
+        if MarketSyncDB then self:SetChecked(MarketSyncDB.ShowRecipeListGold == true) end
+    end)
+
+    local chkRecipeROI = CreateCheckbox(boxAH, chkRecipeGold, "BOTTOMLEFT",
+        "Recipe List ROI %", "Show direct AH ROI percentage on the right edge of each recipe row in the Professions list.")
+    chkRecipeROI:SetScript("OnClick", function(self)
+        MarketSyncDB.ShowRecipeListROI = self:GetChecked()
+        if MarketSync.RefreshCraftingInfoUI then MarketSync.RefreshCraftingInfoUI() end
+    end)
+    chkRecipeROI:SetScript("OnShow", function(self)
+        if MarketSyncDB then self:SetChecked(MarketSyncDB.ShowRecipeListROI == true) end
+    end)
+
+    local cbHeader = boxAH:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    cbHeader:SetPoint("TOPLEFT", chkRecipeROI, "BOTTOMLEFT", 2, -10)
+    cbHeader:SetText("Colorblind Mode")
+    local cbPreviewMain = boxAH:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    cbPreviewMain:SetPoint("LEFT", cbHeader, "RIGHT", 6, 0)
+    local function UpdateMainColorblindPreview(btn)
+        local pref = MarketSync.GetColorblindModePreference and MarketSync.GetColorblindModePreference() or "off"
+        local label = MarketSync.GetColorblindModeLabel and MarketSync.GetColorblindModeLabel(pref) or pref
+        if btn and btn.SetLabel then btn:SetLabel(label) end
+        local p = MarketSync.GetProfitColors and MarketSync.GetProfitColors()
+        if p then
+            cbPreviewMain:SetText(p.gainHex .. "+|r/" .. p.lossHex .. "-|r")
+        end
+    end
+    local cbDropdownMain
+    cbDropdownMain = MarketSync.CreateDropdownButton(boxAH, "MarketSyncMainColorblindMenu", 172, 22, function(_, level)
+        for _, modeKey in ipairs(MarketSync.COLORBLIND_MODE_ORDER or {}) do
+            local info = UIDropDownMenu_CreateInfo()
+            info.text = MarketSync.GetColorblindModeLabel and MarketSync.GetColorblindModeLabel(modeKey) or modeKey
+            info.value = modeKey
+            info.checked = MarketSync.GetColorblindModePreference and MarketSync.GetColorblindModePreference() == modeKey
+            info.func = function()
+                if CloseDropDownMenus then CloseDropDownMenus() end
+                if MarketSync.SetColorblindMode then MarketSync.SetColorblindMode(modeKey) end
+                UpdateMainColorblindPreview(cbDropdownMain)
+            end
+            UIDropDownMenu_AddButton(info, level)
+        end
+    end)
+    cbDropdownMain:SetPoint("TOPLEFT", cbHeader, "BOTTOMLEFT", 0, -4)
+    cbDropdownMain:SetScript("OnShow", function(self) UpdateMainColorblindPreview(self) end)
+    AttachTooltip(cbDropdownMain, MarketSync.L and MarketSync.L("CB_MODE_DESC")
+        or "Adjust profit and loss indicator colors across profession arrows, ROI percentages, tooltips, and processing tables.")
+
     -- Forward declarations for dynamic visibility across columns
     local UpdateAudioSettingsVisibility
     local chkBetaAlerts

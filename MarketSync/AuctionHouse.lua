@@ -373,7 +373,13 @@ function AH.Attach()
                 MarketSync.MainFrame:Hide()
             end
             if sidecar and sidecar.SetVisibleForAH then sidecar.SetVisibleForAH(frame:IsShown()) end
-            if sidecar and sidecar.SetMode then sidecar.SetMode(isBlizzardSell and "sell" or "lists") end
+            if sidecar and sidecar.SetMode and not sidecar._preserveMode then
+                if isBlizzardSell then
+                    sidecar.SetMode("sell")
+                elseif sidecar.currentMode ~= "craft" then
+                    sidecar.SetMode("lists")
+                end
+            end
             if frame.CommoditiesBuyFrame then
                 AttachBuyAnalyticsButton(frame.CommoditiesBuyFrame, "MarketSyncCommoditiesAnalyticsBtn")
             end

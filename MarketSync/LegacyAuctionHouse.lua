@@ -15,9 +15,13 @@ local function SidecarFor(kind)
             and PanelTemplates_GetSelectedTab(AuctionFrame)
         local visible = kind == "search" or kind == "scanner" or (kind == "native" and selected ~= 3)
         MarketSync.AHSidecar.SetVisibleForAH(visible)
-        if visible and kind == "native" and MarketSync.AHSidecar.SetMode then
+        if visible and kind == "native" and MarketSync.AHSidecar.SetMode and not MarketSync.AHSidecar._preserveMode then
             local auctionatorSell = _G.AuctionatorTabs_Selling
-            MarketSync.AHSidecar.SetMode((auctionatorSell and selected == auctionatorSell:GetID()) and "sell" or "lists")
+            if auctionatorSell and selected == auctionatorSell:GetID() then
+                MarketSync.AHSidecar.SetMode("sell")
+            elseif MarketSync.AHSidecar.currentMode ~= "craft" then
+                MarketSync.AHSidecar.SetMode("lists")
+            end
         end
     end
 end

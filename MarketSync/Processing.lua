@@ -2300,9 +2300,13 @@ local function NormalizeCraftSetRecipes(recipes, itemIDs)
                 end
             end
             if #mats > 0 then
+                local qMin = math.max(1, math.floor(tonumber(recipe.outputQtyMin) or tonumber(recipe.outputQty) or 1))
+                local qMax = math.max(qMin, math.floor(tonumber(recipe.outputQtyMax) or tonumber(recipe.outputQty) or qMin))
+                local qAvg = tonumber(recipe.outputQty)
+                if not qAvg or qAvg <= 0 then qAvg = (qMin + qMax) / 2 end
                 result[id] = { outputItemID = id, name = recipe.name,
-                    outputQty = math.max(1, tonumber(recipe.outputQty) or 1), mats = mats,
-                    clientExpansion = CLIENT_EXPANSION_LEVEL }
+                    outputQty = math.max(1, qAvg), outputQtyMin = qMin, outputQtyMax = qMax,
+                    mats = mats, clientExpansion = CLIENT_EXPANSION_LEVEL }
             end
         end
     end
@@ -2314,6 +2318,7 @@ function MarketSync.SnapshotCraftRecipe(recipe)
     local id = tonumber(recipe.outputItemID)
     return NormalizeCraftSetRecipes({ [id] = {
         outputItemID = id, name = recipe.name, outputQty = recipe.outputQty,
+        outputQtyMin = recipe.outputQtyMin, outputQtyMax = recipe.outputQtyMax,
         mats = recipe.mats, clientExpansion = CLIENT_EXPANSION_LEVEL,
     } }, { id })[id]
 end
@@ -3423,7 +3428,16 @@ function MarketSync.CalculateGroundUpCraftCost(recipeOrOutputItemID, userOverrid
     end
 
     local mult = math.max(1, tonumber(targetMultiplier) or 1)
-    local outputQty = math.max(1, tonumber(recipe.outputQty) or 1) * mult
+    local baseMin = math.max(1, math.floor(tonumber(recipe.outputQtyMin) or tonumber(recipe.outputQty) or 1))
+    local baseMax = math.max(baseMin, math.floor(tonumber(recipe.outputQtyMax) or tonumber(recipe.outputQty) or baseMin))
+    local baseQty = tonumber(recipe.outputQty)
+    if not baseQty or baseQty <= 0 then
+        baseQty = (baseMin + baseMax) / 2
+    end
+    local outputQtyMin = baseMin * mult
+    local outputQtyMax = baseMax * mult
+    local outputQty = math.max(1, baseQty) * mult
+    local hasYieldRange = outputQtyMax > outputQtyMin
     local directCost = 0
     local groundUpOptimalCost = 0
     local effectiveCost = 0
@@ -3460,6 +3474,9 @@ function MarketSync.CalculateGroundUpCraftCost(recipeOrOutputItemID, userOverrid
         outputItemID = recipe.outputItemID,
         outputName = GetItemName(recipe.outputItemID) or recipe.name,
         outputQty = outputQty,
+        outputQtyMin = outputQtyMin,
+        outputQtyMax = outputQtyMax,
+        hasYieldRange = hasYieldRange,
         directCraftCost = directCost,
         groundUpCost = groundUpOptimalCost,
         effectiveCost = effectiveCost,
@@ -3482,29 +3499,65 @@ function MarketSync.CalculateRecipeProfit(recipeOrOutputItemID, userOverrides, t
     local outputPrice, outputAge, outputStale = GetPriceInfoByItemID(outputItemID)
     outputPrice = outputPrice or 0
 
+    local outputQtyMin = costData.outputQtyMin or costData.outputQty or 1
+    local outputQtyMax = costData.outputQtyMax or outputQtyMin
+    local hasYieldRange = costData.hasYieldRange == true or (outputQtyMax > outputQtyMin)
+
     local grossRevenue = outputPrice * costData.outputQty
     local netRevenue = math.floor(NetMainAuctionValue(grossRevenue))
+    local netRevenueMin = math.floor(NetMainAuctionValue(outputPrice * outputQtyMin))
+    local netRevenueMax = math.floor(NetMainAuctionValue(outputPrice * outputQtyMax))
+
+    local function CalcMarginPct(profitVal, costVal)
+        return (costVal and costVal > 0) and math.floor((profitVal / costVal) * 100) or 0
+    end
 
     local directProfit = netRevenue - costData.directCraftCost
     local groundUpProfit = netRevenue - costData.groundUpCost
     local effectiveProfit = netRevenue - costData.effectiveCost
+    local directProfitMin = netRevenueMin - costData.directCraftCost
+    local directProfitMax = netRevenueMax - costData.directCraftCost
+    local groundUpProfitMin = netRevenueMin - costData.groundUpCost
+    local groundUpProfitMax = netRevenueMax - costData.groundUpCost
+    local effectiveProfitMin = netRevenueMin - costData.effectiveCost
+    local effectiveProfitMax = netRevenueMax - costData.effectiveCost
 
-    local directMarginPct = (costData.directCraftCost > 0) and math.floor((directProfit / costData.directCraftCost) * 100) or 0
-    local groundUpMarginPct = (costData.groundUpCost > 0) and math.floor((groundUpProfit / costData.groundUpCost) * 100) or 0
-    local effectiveMarginPct = (costData.effectiveCost > 0) and math.floor((effectiveProfit / costData.effectiveCost) * 100) or 0
+    local directMarginPct = CalcMarginPct(directProfit, costData.directCraftCost)
+    local groundUpMarginPct = CalcMarginPct(groundUpProfit, costData.groundUpCost)
+    local effectiveMarginPct = CalcMarginPct(effectiveProfit, costData.effectiveCost)
+    local directMarginPctMin = CalcMarginPct(directProfitMin, costData.directCraftCost)
+    local directMarginPctMax = CalcMarginPct(directProfitMax, costData.directCraftCost)
+    local groundUpMarginPctMin = CalcMarginPct(groundUpProfitMin, costData.groundUpCost)
+    local groundUpMarginPctMax = CalcMarginPct(groundUpProfitMax, costData.groundUpCost)
+    local effectiveMarginPctMin = CalcMarginPct(effectiveProfitMin, costData.effectiveCost)
+    local effectiveMarginPctMax = CalcMarginPct(effectiveProfitMax, costData.effectiveCost)
 
     -- Bulk Vendor Shuffle calculation (0% AH cut, instant merchant payout)
     local vendorUnitPrice = (type(recipeOrOutputItemID) == "table" and tonumber(recipeOrOutputItemID.vendorSellPrice))
         or (MarketSync.GetVendorSellPrice and MarketSync.GetVendorSellPrice(outputItemID))
         or 0
     local vendorRevenue = math.floor(vendorUnitPrice * costData.outputQty)
+    local vendorRevenueMin = math.floor(vendorUnitPrice * outputQtyMin)
+    local vendorRevenueMax = math.floor(vendorUnitPrice * outputQtyMax)
     local vendorDirectProfit = vendorRevenue - costData.directCraftCost
     local vendorGroundUpProfit = vendorRevenue - costData.groundUpCost
     local vendorEffectiveProfit = vendorRevenue - costData.effectiveCost
-    local vendorDirectMarginPct = (costData.directCraftCost > 0) and math.floor((vendorDirectProfit / costData.directCraftCost) * 100) or 0
-    local vendorGroundUpMarginPct = (costData.groundUpCost > 0) and math.floor((vendorGroundUpProfit / costData.groundUpCost) * 100) or 0
-    local vendorEffectiveMarginPct = (costData.effectiveCost > 0) and math.floor((vendorEffectiveProfit / costData.effectiveCost) * 100) or 0
-    local isVendorShuffle = (not costData.hasMissing) and (vendorRevenue > 0) and (vendorEffectiveProfit > 0)
+    local vendorDirectProfitMin = vendorRevenueMin - costData.directCraftCost
+    local vendorDirectProfitMax = vendorRevenueMax - costData.directCraftCost
+    local vendorGroundUpProfitMin = vendorRevenueMin - costData.groundUpCost
+    local vendorGroundUpProfitMax = vendorRevenueMax - costData.groundUpCost
+    local vendorEffectiveProfitMin = vendorRevenueMin - costData.effectiveCost
+    local vendorEffectiveProfitMax = vendorRevenueMax - costData.effectiveCost
+    local vendorDirectMarginPct = CalcMarginPct(vendorDirectProfit, costData.directCraftCost)
+    local vendorGroundUpMarginPct = CalcMarginPct(vendorGroundUpProfit, costData.groundUpCost)
+    local vendorEffectiveMarginPct = CalcMarginPct(vendorEffectiveProfit, costData.effectiveCost)
+    local vendorDirectMarginPctMin = CalcMarginPct(vendorDirectProfitMin, costData.directCraftCost)
+    local vendorDirectMarginPctMax = CalcMarginPct(vendorDirectProfitMax, costData.directCraftCost)
+    local vendorGroundUpMarginPctMin = CalcMarginPct(vendorGroundUpProfitMin, costData.groundUpCost)
+    local vendorGroundUpMarginPctMax = CalcMarginPct(vendorGroundUpProfitMax, costData.groundUpCost)
+    local vendorEffectiveMarginPctMin = CalcMarginPct(vendorEffectiveProfitMin, costData.effectiveCost)
+    local vendorEffectiveMarginPctMax = CalcMarginPct(vendorEffectiveProfitMax, costData.effectiveCost)
+    local isVendorShuffle = (not costData.hasMissing) and (vendorRevenueMin > 0) and (vendorEffectiveProfitMin > 0)
     local vendorBeatsAH = (vendorRevenue > 0) and (outputPrice == 0 or vendorRevenue > netRevenue)
 
     local warnings = {}
@@ -3527,23 +3580,55 @@ function MarketSync.CalculateRecipeProfit(recipeOrOutputItemID, userOverrides, t
         outputPrice = outputPrice,
         outputAge = outputAge,
         outputStale = outputStale,
+        outputQty = costData.outputQty,
+        outputQtyMin = outputQtyMin,
+        outputQtyMax = outputQtyMax,
+        hasYieldRange = hasYieldRange,
         grossRevenue = grossRevenue,
         netRevenue = netRevenue,
+        netRevenueMin = netRevenueMin,
+        netRevenueMax = netRevenueMax,
         ahCutPercent = MAIN_AH_CUT_PERCENT,
         directProfit = directProfit,
+        directProfitMin = directProfitMin,
+        directProfitMax = directProfitMax,
         groundUpProfit = groundUpProfit,
+        groundUpProfitMin = groundUpProfitMin,
+        groundUpProfitMax = groundUpProfitMax,
         effectiveProfit = effectiveProfit,
+        effectiveProfitMin = effectiveProfitMin,
+        effectiveProfitMax = effectiveProfitMax,
         directMarginPct = directMarginPct,
+        directMarginPctMin = directMarginPctMin,
+        directMarginPctMax = directMarginPctMax,
         groundUpMarginPct = groundUpMarginPct,
+        groundUpMarginPctMin = groundUpMarginPctMin,
+        groundUpMarginPctMax = groundUpMarginPctMax,
         effectiveMarginPct = effectiveMarginPct,
+        effectiveMarginPctMin = effectiveMarginPctMin,
+        effectiveMarginPctMax = effectiveMarginPctMax,
         vendorUnitPrice = vendorUnitPrice,
         vendorRevenue = vendorRevenue,
+        vendorRevenueMin = vendorRevenueMin,
+        vendorRevenueMax = vendorRevenueMax,
         vendorDirectProfit = vendorDirectProfit,
+        vendorDirectProfitMin = vendorDirectProfitMin,
+        vendorDirectProfitMax = vendorDirectProfitMax,
         vendorGroundUpProfit = vendorGroundUpProfit,
+        vendorGroundUpProfitMin = vendorGroundUpProfitMin,
+        vendorGroundUpProfitMax = vendorGroundUpProfitMax,
         vendorEffectiveProfit = vendorEffectiveProfit,
+        vendorEffectiveProfitMin = vendorEffectiveProfitMin,
+        vendorEffectiveProfitMax = vendorEffectiveProfitMax,
         vendorDirectMarginPct = vendorDirectMarginPct,
+        vendorDirectMarginPctMin = vendorDirectMarginPctMin,
+        vendorDirectMarginPctMax = vendorDirectMarginPctMax,
         vendorGroundUpMarginPct = vendorGroundUpMarginPct,
+        vendorGroundUpMarginPctMin = vendorGroundUpMarginPctMin,
+        vendorGroundUpMarginPctMax = vendorGroundUpMarginPctMax,
         vendorEffectiveMarginPct = vendorEffectiveMarginPct,
+        vendorEffectiveMarginPctMin = vendorEffectiveMarginPctMin,
+        vendorEffectiveMarginPctMax = vendorEffectiveMarginPctMax,
         isVendorShuffle = isVendorShuffle,
         vendorBeatsAH = vendorBeatsAH,
         warnings = warnings,
@@ -3920,28 +4005,57 @@ local function AddPriceLines(tooltip, data)
             if profitData and profitData.costData then
                 local cost = profitData.costData
                 local isShift = MarketSync.IsDetailsKeyDown and MarketSync.IsDetailsKeyDown()
+                local hasRange = profitData.hasYieldRange == true
+                local yieldTag = hasRange
+                    and string.format(" (x%d-%d)", profitData.outputQtyMin, profitData.outputQtyMax)
+                    or ((cost.outputQty and cost.outputQty > 1) and string.format(" (x%g)", cost.outputQty) or "")
+                local function TooltipProfitHex(val)
+                    if MarketSync.GetProfitColorHex then
+                        return MarketSync.GetProfitColorHex(val, true)
+                    end
+                    return (val >= 0) and "|cff00ff00" or "|cffff2020"
+                end
+                local gainHex = TooltipProfitHex(1)
+                local function SignedMoney(val)
+                    local col = TooltipProfitHex(val) .. ((val >= 0) and "+" or "-")
+                    return col .. MarketSync.FormatMoney(math.abs(val)) .. "|r"
+                end
+                local function SignedPct(pct)
+                    local col = TooltipProfitHex(pct)
+                    local sign = (pct >= 0) and "+" or ""
+                    return string.format("%s%s%d%%|r", col, sign, pct)
+                end
+
                 if not isShift then
                     local costStr = MarketSync.FormatMoneyColored and MarketSync.FormatMoneyColored(cost.effectiveCost) or MarketSync.FormatMoney(cost.effectiveCost)
                     local pStr = ""
                     if profitData.outputPrice and profitData.outputPrice > 0 then
-                        local pVal = profitData.effectiveProfit
-                        local pCol = (pVal >= 0) and "|cff00ff00+" or "|cffff2020-"
-                        pStr = string.format(" (%s%s|r)", pCol, MarketSync.FormatMoney(math.abs(pVal)))
+                        if hasRange then
+                            pStr = string.format(" (%s |cffaaaaaa-|r %s)",
+                                SignedMoney(profitData.effectiveProfitMin), SignedMoney(profitData.effectiveProfitMax))
+                        else
+                            pStr = string.format(" (%s)", SignedMoney(profitData.effectiveProfit))
+                        end
                     end
-                    tooltip:AddDoubleLine("|cffffd700To Craft:|r", costStr .. pStr)
+                    tooltip:AddDoubleLine("|cffffd700To Craft" .. yieldTag .. ":|r", costStr .. pStr)
                     if profitData.isVendorShuffle then
-                        local vStr = MarketSync.FormatMoney(math.abs(profitData.vendorEffectiveProfit))
-                        tooltip:AddDoubleLine("|cff00ff00Vendor Shuffle:|r", string.format("|cff00ff00+%s (+%d%%)|r", vStr, profitData.vendorEffectiveMarginPct))
+                        if hasRange then
+                            tooltip:AddDoubleLine(gainHex .. "Vendor Shuffle:|r", string.format("%s |cffaaaaaa-|r %s (%s |cffaaaaaa-|r %s)",
+                                SignedMoney(profitData.vendorEffectiveProfitMin), SignedMoney(profitData.vendorEffectiveProfitMax),
+                                SignedPct(profitData.vendorEffectiveMarginPctMin), SignedPct(profitData.vendorEffectiveMarginPctMax)))
+                        else
+                            local vStr = MarketSync.FormatMoney(math.abs(profitData.vendorEffectiveProfit))
+                            tooltip:AddDoubleLine(gainHex .. "Vendor Shuffle:|r", string.format("%s+%s (+%d%%)|r", gainHex, vStr, profitData.vendorEffectiveMarginPct))
+                        end
                     end
                 else
                     tooltip:AddLine(" ")
-                    local yieldStr = (cost.outputQty and cost.outputQty > 1) and string.format(" (x%g)", cost.outputQty) or ""
-                    tooltip:AddLine("|cffffd700MarketSync Crafting" .. yieldStr .. "|r")
+                    tooltip:AddLine("|cffffd700MarketSync Crafting" .. yieldTag .. "|r")
 
                     local costStr = MarketSync.FormatMoneyColored and MarketSync.FormatMoneyColored(cost.effectiveCost) or MarketSync.FormatMoney(cost.effectiveCost)
                     if cost.savings and cost.savings > 0 then
                         local saveStr = MarketSync.FormatMoney(cost.savings)
-                        tooltip:AddDoubleLine("Ground-Up Cost:", string.format("%s |cff00ff00(Save %s)|r", costStr, saveStr))
+                        tooltip:AddDoubleLine("Ground-Up Cost:", string.format("%s %s(Save %s)|r", costStr, gainHex, saveStr))
                         local dirStr = MarketSync.FormatMoney(cost.directCraftCost)
                         tooltip:AddDoubleLine("|cff888888Direct AH Mats:|r", "|cffaaaaaa" .. dirStr .. "|r")
                     else
@@ -3949,19 +4063,31 @@ local function AddPriceLines(tooltip, data)
                     end
 
                     if profitData.outputPrice and profitData.outputPrice > 0 then
-                        local pVal = profitData.effectiveProfit
-                        local pCol = (pVal >= 0) and "|cff00ff00+" or "|cffff2020-"
-                        local pStr = MarketSync.FormatMoney(math.abs(pVal))
-                        local mCol = (pVal >= 0) and "|cff00ff00+" or "|cffff2020"
-                        tooltip:AddDoubleLine("Craft Profit (AH):", string.format("%s%s|r (%s%d%%|r)", pCol, pStr, mCol, profitData.effectiveMarginPct))
+                        if hasRange then
+                            tooltip:AddDoubleLine("Craft Profit (AH):", string.format("%s |cffaaaaaa-|r %s (%s |cffaaaaaa-|r %s)",
+                                SignedMoney(profitData.effectiveProfitMin), SignedMoney(profitData.effectiveProfitMax),
+                                SignedPct(profitData.effectiveMarginPctMin), SignedPct(profitData.effectiveMarginPctMax)))
+                        else
+                            local pVal = profitData.effectiveProfit
+                            local pCol = TooltipProfitHex(pVal) .. ((pVal >= 0) and "+" or "-")
+                            local pStr = MarketSync.FormatMoney(math.abs(pVal))
+                            local mCol = TooltipProfitHex(pVal) .. ((pVal >= 0) and "+" or "")
+                            tooltip:AddDoubleLine("Craft Profit (AH):", string.format("%s%s|r (%s%d%%|r)", pCol, pStr, mCol, profitData.effectiveMarginPct))
+                        end
                     end
                     if profitData.vendorRevenue and profitData.vendorRevenue > 0 and not cost.hasMissing then
-                        local vVal = profitData.vendorEffectiveProfit
-                        local vCol = (vVal >= 0) and "|cff00ff00+" or "|cffff2020-"
-                        local vStr = MarketSync.FormatMoney(math.abs(vVal))
-                        local vmCol = (vVal >= 0) and "|cff00ff00+" or "|cffff2020"
-                        local vSaleStr = MarketSync.FormatMoney(profitData.vendorRevenue)
-                        tooltip:AddDoubleLine("Vendor Shuffle:", string.format("%s%s|r (%s%d%%|r |cff888888@ %s|r)", vCol, vStr, vmCol, profitData.vendorEffectiveMarginPct, vSaleStr))
+                        if hasRange then
+                            tooltip:AddDoubleLine("Vendor Shuffle:", string.format("%s |cffaaaaaa-|r %s (%s |cffaaaaaa-|r %s)",
+                                SignedMoney(profitData.vendorEffectiveProfitMin), SignedMoney(profitData.vendorEffectiveProfitMax),
+                                SignedPct(profitData.vendorEffectiveMarginPctMin), SignedPct(profitData.vendorEffectiveMarginPctMax)))
+                        else
+                            local vVal = profitData.vendorEffectiveProfit
+                            local vCol = TooltipProfitHex(vVal) .. ((vVal >= 0) and "+" or "-")
+                            local vStr = MarketSync.FormatMoney(math.abs(vVal))
+                            local vmCol = TooltipProfitHex(vVal) .. ((vVal >= 0) and "+" or "")
+                            local vSaleStr = MarketSync.FormatMoney(profitData.vendorRevenue)
+                            tooltip:AddDoubleLine("Vendor Shuffle:", string.format("%s%s|r (%s%d%%|r |cff888888@ %s|r)", vCol, vStr, vmCol, profitData.vendorEffectiveMarginPct, vSaleStr))
+                        end
                     end
                 end
             end

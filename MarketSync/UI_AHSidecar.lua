@@ -38,7 +38,7 @@ end
 -- SEARCH DISPATCH HELPER
 -- Drives the native AuctionHouseFrame to search an item immediately
 -- ================================================================
-function MarketSync.SearchInAuctionHouse(itemOrName)
+local function RunSearchInAuctionHouse(itemOrName)
     if MarketSync.Scanner and MarketSync.Scanner.IsLegacyAH then
         local name = type(itemOrName) == "string" and itemOrName or nil
         local itemID = tonumber(itemOrName)
@@ -114,6 +114,15 @@ function MarketSync.SearchInAuctionHouse(itemOrName)
     end
 
     return false
+end
+
+function MarketSync.SearchInAuctionHouse(itemOrName)
+    local prevPreserve = Sidecar._preserveMode
+    Sidecar._preserveMode = true
+    local ok, result = pcall(RunSearchInAuctionHouse, itemOrName)
+    Sidecar._preserveMode = prevPreserve
+    if not ok then error(result, 0) end
+    return result
 end
 
 function MarketSync.OpenCraftListForRecipe(recipeOrItemID)

@@ -25,7 +25,36 @@ local function DependsOnRegion(region, target, visited)
     end
     return false
 end
-MarketSync.RefreshCraftingInfoUI = function() end
+local PROFIT_CHEVRON_TEXTURE = "Interface\\AddOns\\MarketSync\\Media\\ProfitChevron"
+local MODERN_ARROW_SHIFT_X = 12
+local RECIPE_LIST_CACHE_TTL = 5
+local recipeListProfitCache = {}
+local recipeListCacheTime = 0
+
+local function ClearRecipeListProfitCache()
+    recipeListProfitCache = {}
+    recipeListCacheTime = GetTime and GetTime() or 0
+end
+
+MarketSync.RefreshCraftingInfoUI = function()
+    ClearRecipeListProfitCache()
+end
+
+-- Map Direct AH ROI % into 1-3 stacked chevron arrows (+1 green up, -1 red down, 0 hidden).
+function MarketSync.GetRecipeProfitArrowTier(roiPct)
+    local pct = tonumber(roiPct)
+    if not pct or pct == 0 then return 0, 0 end
+    local absPct = math.abs(pct)
+    local dir = pct > 0 and 1 or -1
+    if absPct >= 50 then
+        return 3, dir
+    elseif absPct >= 20 then
+        return 2, dir
+    elseif absPct >= 1 then
+        return 1, dir
+    end
+    return 0, 0
+end
 
 local GOLD_ICON   = "|TInterface\\MoneyFrame\\UI-GoldIcon:12:12:2:0|t"
 local SILVER_ICON = "|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:2:0|t"
@@ -47,24 +76,153 @@ local function FormatMoney(copper)
     return "|cffffffff" .. FormatMoneyPlain(copper) .. "|r"
 end
 
-local function FormatProfessionProfit(profit, cost, outputItemID)
-    local function SaleLine(label, value, margin)
-        local col = value >= 0 and "|cff00ff00" or "|cffff2020"
-        local sign = value >= 0 and "+" or "-"
-        local mSign = margin >= 0 and "+" or ""
-        return string.format("%s: %s%s%s (%s%d%% ROI)|r", label, col, sign, FormatMoneyPlain(math.abs(value)), mSign, margin)
+local function FormatYieldTag(cost)
+    if not cost then return "" end
+    local minQ = tonumber(cost.outputQtyMin) or tonumber(cost.outputQty) or 1
+    local maxQ = tonumber(cost.outputQtyMax) or minQ
+    if maxQ > minQ then
+        return string.format(" (x%d-%d)", minQ, maxQ)
+    elseif minQ > 1 then
+        return string.format(" (x%g)", minQ)
     end
+    return ""
+end
 
+local function FormatYieldValue(cost)
+    if not cost then return "1" end
+    local minQ = tonumber(cost.outputQtyMin) or tonumber(cost.outputQty) or 1
+    local maxQ = tonumber(cost.outputQtyMax) or minQ
+    if maxQ > minQ then
+        return string.format("%d-%d", minQ, maxQ)
+    end
+    return string.format("%g", tonumber(cost.outputQty) or minQ)
+end
+
+local function ProfitHex(value, zeroIsGain)
+    if MarketSync.GetProfitColorHex then
+        return MarketSync.GetProfitColorHex(value, zeroIsGain)
+    end
+    local v = tonumber(value) or 0
+    if v > 0 or (v == 0 and zeroIsGain) then return "|cff33f24d" end
+    if v < 0 then return "|cffff4040" end
+    return "|cff999999"
+end
+
+local function ProfitRGB(value, zeroIsGain)
+    if MarketSync.GetProfitColorRGB then
+        return MarketSync.GetProfitColorRGB(value, zeroIsGain)
+    end
+    local v = tonumber(value) or 0
+    if v > 0 or (v == 0 and zeroIsGain) then return 0.20, 0.95, 0.30 end
+    if v < 0 then return 1.00, 0.25, 0.25 end
+    return 0.60, 0.60, 0.60
+end
+
+local function FormatSignedMoneyInline(value)
+    local col = ProfitHex(value, true)
+    local sign = value >= 0 and "+" or "-"
+    return col .. sign .. FormatMoneyPlain(math.abs(value)) .. "|r"
+end
+
+local function FormatSignedPctInline(margin)
+    local col = ProfitHex(margin, true)
+    local sign = margin >= 0 and "+" or ""
+    return string.format("%s%s%d%%|r", col, sign, margin)
+end
+
+local function FormatProfitRangeText(val, minVal, maxVal, margin, minMargin, maxMargin, hasRange)
+    if hasRange and minVal ~= nil and maxVal ~= nil and minVal ~= maxVal then
+        return string.format("%s |cff888888to|r %s (%s |cff888888to|r %s ROI)",
+            FormatSignedMoneyInline(minVal), FormatSignedMoneyInline(maxVal),
+            FormatSignedPctInline(minMargin or margin or 0), FormatSignedPctInline(maxMargin or margin or 0))
+    end
+    local col = ProfitHex(val, true)
+    local sign = val >= 0 and "+" or "-"
+    local mSign = margin >= 0 and "+" or ""
+    return string.format("%s%s%s (%s%d%% ROI)|r", col, sign, FormatMoneyPlain(math.abs(val)), mSign, margin)
+end
+
+local function FormatProfessionProfit(profit, cost, outputItemID)
+    local hasRange = (profit and profit.hasYieldRange == true) or (cost and cost.hasYieldRange == true)
     if not outputItemID then return "|cff888888Profit: No item output|r" end
     local auction = profit.outputPrice > 0 and not cost.hasMissing
-        and SaleLine("Auction profit", profit.groundUpProfit, profit.groundUpMarginPct)
+        and ("Auction profit: " .. FormatProfitRangeText(
+            profit.groundUpProfit, profit.groundUpProfitMin, profit.groundUpProfitMax,
+            profit.groundUpMarginPct, profit.groundUpMarginPctMin, profit.groundUpMarginPctMax, hasRange))
         or "|cff888888Auction profit: price missing|r"
     local vendor = "|cff888888Vendor profit: sell price unavailable|r"
     if profit.vendorRevenue and profit.vendorRevenue > 0 then
         vendor = cost.hasMissing and "|cff888888Vendor profit: reagent price missing|r"
-            or SaleLine("Vendor profit", profit.vendorGroundUpProfit, profit.vendorGroundUpMarginPct)
+            or ("Vendor profit: " .. FormatProfitRangeText(
+                profit.vendorGroundUpProfit, profit.vendorGroundUpProfitMin, profit.vendorGroundUpProfitMax,
+                profit.vendorGroundUpMarginPct, profit.vendorGroundUpMarginPctMin, profit.vendorGroundUpMarginPctMax, hasRange))
     end
     return auction .. "\n" .. vendor
+end
+
+local function ShowProfessionInfoTooltip(owner, recipe, profitData, cost, directStr, groundUpStr)
+    if not recipe or not profitData or not cost then return end
+    local hasRange = profitData.hasYieldRange == true or cost.hasYieldRange == true
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:SetText((recipe.name or "Craft Information") .. FormatYieldTag(cost), 1, 0.82, 0)
+    if hasRange or (cost.outputQty and cost.outputQty > 1) then
+        GameTooltip:AddDoubleLine("Yield per Craft:", FormatYieldValue(cost), 0.9, 0.9, 0.9, 1, 0.82, 0)
+    end
+    GameTooltip:AddDoubleLine("Direct Craft Cost:", directStr, 0.9, 0.9, 0.9, 1, 1, 1)
+    if cost.optimalSavings > 0 then
+        local saveStr = FormatMoney(cost.optimalSavings)
+        local gr, gg, gb = ProfitRGB(1, true)
+        GameTooltip:AddDoubleLine("Ground-Up Optimal:", string.format("%s (-%s / %d%%)", groundUpStr, saveStr, cost.optimalSavingsPct), 0.9, 0.9, 0.9, gr, gg, gb)
+    else
+        GameTooltip:AddDoubleLine("Ground-Up Cost:", groundUpStr, 0.9, 0.9, 0.9, 1, 1, 1)
+    end
+    if profitData.outputPrice > 0 then
+        GameTooltip:AddDoubleLine("AH Market Price (ea):", FormatMoney(profitData.outputPrice), 0.9, 0.9, 0.9, 1, 1, 1)
+        if hasRange then
+            GameTooltip:AddDoubleLine("Net AH Sale Range:", FormatMoney(profitData.netRevenueMin) .. " - " .. FormatMoney(profitData.netRevenueMax), 0.9, 0.9, 0.9, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Estimated AH Profit:", FormatProfitRangeText(
+                profitData.groundUpProfit, profitData.groundUpProfitMin, profitData.groundUpProfitMax,
+                profitData.groundUpMarginPct, profitData.groundUpMarginPctMin, profitData.groundUpMarginPctMax, true), 0.9, 0.9, 0.9, 1, 1, 1)
+        else
+            if cost.outputQty and cost.outputQty > 1 then
+                GameTooltip:AddDoubleLine("Net AH Sale (batch):", FormatMoney(profitData.netRevenue), 0.9, 0.9, 0.9, 1, 1, 1)
+            end
+            local pVal = profitData.groundUpProfit
+            local pCol = (pVal >= 0) and "+ " or "- "
+            local pr, pg, pb = ProfitRGB(pVal, true)
+            GameTooltip:AddDoubleLine("Estimated AH Profit:", string.format("%s%s (%d%%)", pCol, FormatMoney(math.abs(pVal)), profitData.groundUpMarginPct), 0.9, 0.9, 0.9, pr, pg, pb)
+        end
+    else
+        GameTooltip:AddDoubleLine("AH Market Price:", "No data", 0.9, 0.9, 0.9, 0.6, 0.6, 0.6)
+    end
+    if profitData.vendorRevenue and profitData.vendorRevenue > 0 then
+        if hasRange then
+            GameTooltip:AddDoubleLine("Vendor Sell Range:", FormatMoney(profitData.vendorRevenueMin) .. " - " .. FormatMoney(profitData.vendorRevenueMax), 0.9, 0.9, 0.9, 1, 1, 1)
+            if not cost.hasMissing then
+                GameTooltip:AddDoubleLine("Bulk Vendor Profit:", FormatProfitRangeText(
+                    profitData.vendorGroundUpProfit, profitData.vendorGroundUpProfitMin, profitData.vendorGroundUpProfitMax,
+                    profitData.vendorGroundUpMarginPct, profitData.vendorGroundUpMarginPctMin, profitData.vendorGroundUpMarginPctMax, true), 0.9, 0.9, 0.9, 1, 1, 1)
+            end
+        else
+            GameTooltip:AddDoubleLine("Vendor Sell (0% cut):", FormatMoney(profitData.vendorRevenue), 0.9, 0.9, 0.9, 1, 1, 1)
+            if not cost.hasMissing then
+                local vVal = profitData.vendorGroundUpProfit
+                local vSign = (vVal >= 0) and "+ " or "- "
+                local vr, vg, vb = ProfitRGB(vVal, true)
+                GameTooltip:AddDoubleLine("Bulk Vendor Profit:", string.format("%s%s (%d%%)", vSign, FormatMoney(math.abs(vVal)), profitData.vendorGroundUpMarginPct), 0.9, 0.9, 0.9, vr, vg, vb)
+            end
+        end
+    end
+    if profitData.hasWarnings and #profitData.warnings > 0 then
+        GameTooltip:AddLine(" ")
+        for _, w in ipairs(profitData.warnings) do
+            GameTooltip:AddLine("Warning: " .. w, 1, 0.6, 0.2, true)
+        end
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Click Breakdown for interactive materials tree.", 0.6, 0.8, 1, true)
+    GameTooltip:AddLine("Click + Craft List to add to your shopping list.", 0.6, 0.8, 1, true)
+    GameTooltip:Show()
 end
 
 local function BuildCurrentCraftRequest(frame)
@@ -295,8 +453,29 @@ local function CreateCraftingTreeFrame()
     craftSaveMenu:Hide()
     local function SaveRequest(name)
         if not f.currentRecipe then return end
+        -- Materialize every node's resolved Craft/Buy and Buy/Provide state from the
+        -- currently displayed tree so Optimal / Buy Finished / Craft All Raw and manual
+        -- edits always overwrite any stale choices previously saved on this Craft list.
+        local resolvedChoices = {}
+        local resolvedBuys = {}
+        for k, v in pairs(f.userOverrides or {}) do resolvedChoices[k] = v end
+        for k, v in pairs(f.selectedBuys or {}) do resolvedBuys[k] = v end
+        local function CollectResolved(nodes)
+            for _, node in ipairs(nodes or {}) do
+                if node.itemID then
+                    if node.canCraft then
+                        resolvedChoices[node.itemID] = (node.chooseCraft == true)
+                    end
+                    resolvedBuys[node.itemID] = (f.selectedBuys[node.itemID] ~= false)
+                end
+                if node.subMats then CollectResolved(node.subMats) end
+            end
+        end
+        if f.lastCostData and f.lastCostData.reagentsTree then
+            CollectResolved(f.lastCostData.reagentsTree)
+        end
         local saved, reason = MarketSync.SaveCraftRequest(name, f.currentRecipe, {
-            quantity = f.targetQuantity, choices = f.userOverrides, selectedBuys = f.selectedBuys,
+            quantity = f.targetQuantity, choices = resolvedChoices, selectedBuys = resolvedBuys,
         })
         if not saved then
             print("|cffff4444[MarketSync]|r " .. tostring(reason))
@@ -439,7 +618,8 @@ local function CreateCraftingTreeFrame()
         self.expansionInitialized = true
 
         local rName = self.currentRecipe.name or "Recipe"
-        self.subtitle:SetText(string.format("|cffffd700%s|r (Total Yield: %g)", rName, cost.outputQty))
+        local hasRange = profitData.hasYieldRange == true or cost.hasYieldRange == true
+        self.subtitle:SetText(string.format("|cffffd700%s|r (Total Yield: %s)", rName, FormatYieldValue(cost)))
 
         -- Summary Strings
         local outputItemID = tonumber(self.currentRecipe.outputItemID)
@@ -451,39 +631,42 @@ local function CreateCraftingTreeFrame()
             self.btnCraftList:SetText("No item output")
         end
         local plan = MarketSync.BuildCraftPurchasePlan(BuildCurrentCraftRequest(self))
+        local ahSaleStr = hasRange
+            and (FormatMoney(profitData.netRevenueMin) .. " - " .. FormatMoney(profitData.netRevenueMax))
+            or FormatMoney(profitData.netRevenue)
         if profitData.vendorRevenue and profitData.vendorRevenue > 0 then
+            local vendorSaleStr = hasRange
+                and (FormatMoney(profitData.vendorRevenueMin) .. " - " .. FormatMoney(profitData.vendorRevenueMax))
+                or FormatMoney(profitData.vendorRevenue)
             self.sumDirect:SetText(string.format("Net AH sale: %s  |cff888888·|r  Vendor (0%% cut): %s",
-                FormatMoney(profitData.netRevenue), FormatMoney(profitData.vendorRevenue)))
+                ahSaleStr, vendorSaleStr))
         else
-            self.sumDirect:SetText("Net AH sale: " .. FormatMoney(profitData.netRevenue))
+            self.sumDirect:SetText("Net AH sale: " .. ahSaleStr)
         end
         self.sumEffective:SetText("Material value: " .. FormatMoney(cost.effectiveCost))
         self.sumSavings:SetText(string.format("Buy: %s (%d units)  |  Provide: %d units",
             FormatMoney(plan.estimatedBuyCost), plan.buyUnits, plan.providedUnits))
 
         if profitData.outputPrice > 0 and not cost.hasMissing then
-            local pVal = profitData.effectiveProfit
-            local pCol = (pVal >= 0) and "|cff00ff00" or "|cffff2020"
-            local pSign = (pVal >= 0) and "+" or "-"
-            local pStr = FormatMoneyPlain(math.abs(pVal))
-            local mSign = (profitData.effectiveMarginPct >= 0) and "+" or ""
-            self.sumProfit:SetText(string.format("AH profit: %s%s%s (%s%d%% ROI)|r", pCol, pSign, pStr, mSign, profitData.effectiveMarginPct))
+            self.sumProfit:SetText("AH profit: " .. FormatProfitRangeText(
+                profitData.effectiveProfit, profitData.effectiveProfitMin, profitData.effectiveProfitMax,
+                profitData.effectiveMarginPct, profitData.effectiveMarginPctMin, profitData.effectiveMarginPctMax, hasRange))
         else
             self.sumProfit:SetText("|cff888888AH profit: price missing|r")
         end
 
         if self.sumVendorProfit then
             if profitData.vendorRevenue and profitData.vendorRevenue > 0 and not cost.hasMissing then
-                local vVal = profitData.vendorEffectiveProfit
-                local vCol = (vVal >= 0) and "|cff00ff00" or "|cffff2020"
-                local vSign = (vVal >= 0) and "+" or "-"
-                local vStr = FormatMoneyPlain(math.abs(vVal))
-                local vmSign = (profitData.vendorEffectiveMarginPct >= 0) and "+" or ""
-                local tag = (vVal > 0) and " |cff40cf78[Shuffle!]|r" or ""
-                self.sumVendorProfit:SetText(string.format("Vendor profit: %s%s%s (%s%d%% ROI)|r%s",
-                    vCol, vSign, vStr, vmSign, profitData.vendorEffectiveMarginPct, tag))
+                local shuffleVal = hasRange and (profitData.vendorEffectiveProfitMin or 0) or (profitData.vendorEffectiveProfit or 0)
+                local tag = (shuffleVal > 0) and " |cff40cf78[Shuffle!]|r" or ""
+                self.sumVendorProfit:SetText("Vendor profit: " .. FormatProfitRangeText(
+                    profitData.vendorEffectiveProfit, profitData.vendorEffectiveProfitMin, profitData.vendorEffectiveProfitMax,
+                    profitData.vendorEffectiveMarginPct, profitData.vendorEffectiveMarginPctMin, profitData.vendorEffectiveMarginPctMax, hasRange) .. tag)
             elseif profitData.vendorRevenue and profitData.vendorRevenue > 0 then
-                self.sumVendorProfit:SetText("Vendor sale: " .. FormatMoney(profitData.vendorRevenue) .. " |cff888888(mats missing)|r")
+                local vendorSaleStr = hasRange
+                    and (FormatMoney(profitData.vendorRevenueMin) .. " - " .. FormatMoney(profitData.vendorRevenueMax))
+                    or FormatMoney(profitData.vendorRevenue)
+                self.sumVendorProfit:SetText("Vendor sale: " .. vendorSaleStr .. " |cff888888(mats missing)|r")
             else
                 self.sumVendorProfit:SetText("|cff666666Vendor: not sellable|r")
             end
@@ -774,6 +957,630 @@ end
 
 local function ItemIDFromLink(link)
     return type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+end
+
+-- ================================================================
+-- RECIPE LIST PROFIT INDICATORS (Arrows, Gold Profit, ROI %, Tooltip)
+-- ================================================================
+
+local function FormatCompactSignedMoney(copper)
+    copper = math.floor(tonumber(copper) or 0)
+    local sign = copper >= 0 and "+" or "-"
+    local absVal = math.abs(copper)
+    local g = math.floor(absVal / 10000)
+    local s = math.floor((absVal % 10000) / 100)
+    local c = absVal % 100
+    if g >= 100 then
+        return string.format("%s%dg", sign, g)
+    elseif g > 0 then
+        if s > 0 then
+            return string.format("%s%dg %ds", sign, g, s)
+        end
+        return string.format("%s%dg", sign, g)
+    elseif s > 0 then
+        if c > 0 and s < 10 then
+            return string.format("%s%ds %dc", sign, s, c)
+        end
+        return string.format("%s%ds", sign, s)
+    end
+    return string.format("%s%dc", sign, c)
+end
+
+local function FormatCompactRowProfit(profitData, showGold, showROI)
+    if not profitData then return nil, 0 end
+    local val = math.floor(tonumber(profitData.directProfit) or 0)
+    local roi = math.floor(tonumber(profitData.directMarginPct) or 0)
+    local valCol = ProfitHex(val, false)
+    local roiCol = ProfitHex(roi, false)
+    local roiSign = roi > 0 and "+" or ""
+
+    local parts = {}
+    local plainLen = 0
+    if showGold then
+        local gPlain = FormatCompactSignedMoney(val)
+        parts[#parts + 1] = valCol .. gPlain .. "|r"
+        plainLen = plainLen + #gPlain
+    end
+    if showROI then
+        local rPlain = string.format("%s%d%%", roiSign, roi)
+        if showGold then
+            parts[#parts + 1] = "|cff888888(|r" .. roiCol .. rPlain .. "|r|cff888888)|r"
+            plainLen = plainLen + #rPlain + 3
+        else
+            parts[#parts + 1] = roiCol .. rPlain .. "|r"
+            plainLen = plainLen + #rPlain
+        end
+    end
+    if #parts == 0 then return nil, 0 end
+    return table.concat(parts, " "), plainLen
+end
+
+local function HasValidDirectProfit(recipe, profitData)
+    if not recipe or not profitData or not profitData.costData then return false end
+    local cost = profitData.costData
+    local outID = tonumber(recipe.outputItemID)
+    if not outID or outID <= 0 then return false end
+    if (tonumber(profitData.outputPrice) or 0) <= 0 then return false end
+    if cost.hasMissingDirect then return false end
+    if (tonumber(cost.directCraftCost) or 0) <= 0 then return false end
+    return true
+end
+
+local function ShowArrowProfitTooltip(owner, recipe, profitData)
+    if not owner or not recipe or not profitData or not profitData.costData then return end
+    local cost = profitData.costData
+    local hasRange = profitData.hasYieldRange == true or cost.hasYieldRange == true
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:SetText((recipe.name or "Recipe") .. FormatYieldTag(cost), 1, 0.82, 0)
+    if hasRange or (cost.outputQty and cost.outputQty > 1) then
+        GameTooltip:AddDoubleLine("Yield per Craft:", FormatYieldValue(cost), 0.9, 0.9, 0.9, 1, 0.82, 0)
+    end
+    GameTooltip:AddDoubleLine("Direct Craft Cost (AH):", FormatMoney(cost.directCraftCost), 0.9, 0.9, 0.9, 1, 1, 1)
+    GameTooltip:AddDoubleLine("AH Market Price (ea):", FormatMoney(profitData.outputPrice), 0.9, 0.9, 0.9, 1, 1, 1)
+    if hasRange then
+        GameTooltip:AddDoubleLine("Net AH Sale (-5%):",
+            FormatMoney(profitData.netRevenueMin) .. " - " .. FormatMoney(profitData.netRevenueMax),
+            0.9, 0.9, 0.9, 1, 1, 1)
+        GameTooltip:AddDoubleLine("Direct AH Profit:", FormatProfitRangeText(
+            profitData.directProfit, profitData.directProfitMin, profitData.directProfitMax,
+            profitData.directMarginPct, profitData.directMarginPctMin, profitData.directMarginPctMax, true),
+            0.9, 0.9, 0.9, 1, 1, 1)
+    else
+        local saleLabel = (cost.outputQty and cost.outputQty > 1) and "Net AH Sale (batch, -5%):" or "Net AH Sale (-5%):"
+        GameTooltip:AddDoubleLine(saleLabel, FormatMoney(profitData.netRevenue), 0.9, 0.9, 0.9, 1, 1, 1)
+        GameTooltip:AddDoubleLine("Direct AH Profit:", FormatProfitRangeText(
+            profitData.directProfit, nil, nil,
+            profitData.directMarginPct, nil, nil, false),
+            0.9, 0.9, 0.9, 1, 1, 1)
+    end
+    if cost.optimalSavings and cost.optimalSavings > 0 and not cost.hasMissing then
+        GameTooltip:AddDoubleLine("Ground-Up Optimal:",
+            string.format("%s %s(-%s)|r", FormatMoney(cost.groundUpCost), ProfitHex(1, true), FormatMoney(cost.optimalSavings)),
+            0.75, 0.75, 0.75, 1, 1, 1)
+    end
+    if profitData.vendorRevenue and profitData.vendorRevenue > 0 then
+        GameTooltip:AddDoubleLine("Vendor Profit (Direct):", FormatProfitRangeText(
+            profitData.vendorDirectProfit, profitData.vendorDirectProfitMin, profitData.vendorDirectProfitMax,
+            profitData.vendorDirectMarginPct, profitData.vendorDirectMarginPctMin, profitData.vendorDirectMarginPctMax, hasRange),
+            0.9, 0.9, 0.9, 1, 1, 1)
+    end
+    if profitData.hasWarnings and #profitData.warnings > 0 then
+        GameTooltip:AddLine(" ")
+        for _, w in ipairs(profitData.warnings) do
+            GameTooltip:AddLine("Warning: " .. w, 1, 0.6, 0.2, true)
+        end
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Basis: Direct AH material cost.", 0.6, 0.8, 1, true)
+    GameTooltip:Show()
+end
+
+local function GetRowLabel(row)
+    if not row then return nil end
+    if type(row.Label) == "table" or type(row.Label) == "userdata" then return row.Label end
+    if row.GetFontString then
+        local fs = row:GetFontString()
+        if type(fs) == "table" or type(fs) == "userdata" then return fs end
+    end
+    return nil
+end
+
+local function GetRowSkillUps(row)
+    if not row then return nil end
+    for _, key in ipairs({ "SkillUps", "SkillUpIcon", "DifficultyIcon" }) do
+        local region = row[key]
+        if type(region) == "table" or type(region) == "userdata" then
+            return region
+        end
+    end
+    return nil
+end
+
+local function FindHorizontalAnchorPoint(region)
+    if not region or not region.GetPoint then return nil end
+    local count = region.GetNumPoints and region:GetNumPoints() or 1
+    local fallback = nil
+    for idx = count, 1, -1 do
+        local p, rel, rp, x, y = region:GetPoint(idx)
+        if p then
+            if p == "LEFT" or p == "TOPLEFT" or p == "BOTTOMLEFT" then
+                return idx, p, rel, rp, tonumber(x) or 0, tonumber(y) or 0
+            elseif not fallback then
+                fallback = { idx, p, rel, rp, tonumber(x) or 0, tonumber(y) or 0 }
+            end
+        end
+    end
+    if fallback then
+        return fallback[1], fallback[2], fallback[3], fallback[4], fallback[5], fallback[6]
+    end
+    return nil
+end
+
+local function ApplyRegionShiftX(region, row, key, shiftX)
+    if not region or not region.SetPoint then return end
+    local _, p, rel, rp, curX, curY = FindHorizontalAnchorPoint(region)
+    if not p then return end
+
+    local baseKey = "_msBaseX_" .. key
+    local shiftedKey = "_msShiftedX_" .. key
+
+    local baseX = curX
+    if row[shiftedKey] ~= nil and math.abs(curX - row[shiftedKey]) < 0.05 then
+        baseX = row[baseKey]
+    else
+        row[baseKey] = curX
+    end
+
+    local targetX = baseX + shiftX
+    row[shiftedKey] = targetX
+    if math.abs(curX - targetX) >= 0.05 then
+        if rel ~= nil then
+            region:SetPoint(p, rel, rp, targetX, curY)
+        else
+            region:SetPoint(p, targetX, curY)
+        end
+    end
+end
+
+local function RestoreRegionShiftX(region, row, key)
+    if not region or not region.SetPoint then return end
+    local baseKey = "_msBaseX_" .. key
+    local shiftedKey = "_msShiftedX_" .. key
+    if row[baseKey] == nil or row[shiftedKey] == nil then return end
+
+    local _, p, rel, rp, curX, curY = FindHorizontalAnchorPoint(region)
+    if p and math.abs(curX - row[shiftedKey]) < 0.05 then
+        if rel ~= nil then
+            region:SetPoint(p, rel, rp, row[baseKey], curY)
+        else
+            region:SetPoint(p, row[baseKey], curY)
+        end
+    end
+    row[baseKey] = nil
+    row[shiftedKey] = nil
+end
+
+-- Shift Blizzard's skill-up chevron and label cleanly to the right of our left-edge
+-- profit arrow gutter without double-shifting when one is anchored to the other.
+local function ApplyRowArrowShift(row)
+    local skillUps = GetRowSkillUps(row)
+    local label = GetRowLabel(row)
+    if not skillUps then return end
+
+    if label and DependsOnRegion(skillUps, label) then
+        ApplyRegionShiftX(label, row, "label", MODERN_ARROW_SHIFT_X)
+    elseif label and DependsOnRegion(label, skillUps) then
+        ApplyRegionShiftX(skillUps, row, "skillups", MODERN_ARROW_SHIFT_X)
+    else
+        ApplyRegionShiftX(skillUps, row, "skillups", MODERN_ARROW_SHIFT_X)
+        if label then
+            ApplyRegionShiftX(label, row, "label", MODERN_ARROW_SHIFT_X)
+        end
+    end
+end
+
+local function RestoreRowArrowShift(row)
+    if not row then return end
+    RestoreRegionShiftX(GetRowSkillUps(row), row, "skillups")
+    RestoreRegionShiftX(GetRowLabel(row), row, "label")
+end
+
+local function GetFontStringWidth(fs)
+    if not fs then return 0 end
+    local w = 0
+    if fs.GetUnboundedStringWidth then
+        local raw = fs:GetUnboundedStringWidth()
+        w = tonumber(raw) or 0
+    end
+    if w <= 0 and fs.GetStringWidth then
+        local raw = fs:GetStringWidth()
+        w = tonumber(raw) or 0
+    end
+    return w
+end
+
+local function GetRowExtraRightContentWidth(row, label, profitText)
+    local extraW = 0
+    local seen = {}
+    local skillUps = GetRowSkillUps(row)
+
+    local function CheckRegion(reg)
+        if not reg or seen[reg] or reg == label or reg == profitText then return end
+        seen[reg] = true
+        if type(reg) ~= "table" and type(reg) ~= "userdata" then return end
+        if reg.IsShown and not reg:IsShown() then return end
+        local isFontString = (reg.GetObjectType and reg:GetObjectType() == "FontString")
+            or (reg.GetText and (reg.GetUnboundedStringWidth or reg.GetStringWidth))
+        if not isFontString then return end
+        local txt = reg.GetText and reg:GetText()
+        if not txt or txt == "" then return end
+        if skillUps and DependsOnRegion(reg, skillUps) then return end
+        local w = GetFontStringWidth(reg)
+        if w > 0 then
+            extraW = extraW + w + 6
+        end
+    end
+
+    if row.Count then CheckRegion(row.Count) end
+    if row.GetName then
+        local rName = row:GetName()
+        if rName and _G[rName .. "Count"] then
+            CheckRegion(_G[rName .. "Count"])
+        end
+    end
+    if row.GetRegions then
+        local regions = { row:GetRegions() }
+        for _, reg in ipairs(regions) do
+            CheckRegion(reg)
+        end
+    end
+    return extraW
+end
+
+local function CanFitRowProfitText(row, profitText)
+    local label = GetRowLabel(row)
+    if not row or not label or not profitText then return true end
+
+    local rowWidth = 0
+    if row.GetLeft and row.GetRight then
+        local rl, rr = row:GetLeft(), row:GetRight()
+        if rl and rr and rr > rl then
+            rowWidth = rr - rl
+        end
+    end
+    if rowWidth <= 0 and row.GetWidth then
+        local raw = row:GetWidth()
+        rowWidth = tonumber(raw) or 0
+    end
+    if rowWidth <= 0 then return true end
+
+    local labelWidth = GetFontStringWidth(label)
+    local profitWidth = GetFontStringWidth(profitText)
+    if labelWidth <= 0 or profitWidth <= 0 then
+        return true
+    end
+
+    local geomLeftRel = 0
+    if label.GetLeft and row.GetLeft then
+        local ll, rl = label:GetLeft(), row:GetLeft()
+        if ll and rl and ll >= rl then
+            geomLeftRel = ll - rl
+        end
+    end
+    local anchorLeftX = 0
+    local _, _, rel, _, ax = FindHorizontalAnchorPoint(label)
+    local skillUps = GetRowSkillUps(row)
+    if ax then
+        if rel == row or rel == nil then
+            anchorLeftX = ax
+        elseif skillUps and rel == skillUps then
+            local _, _, sRel, _, sx = FindHorizontalAnchorPoint(skillUps)
+            local rawW = skillUps.GetWidth and skillUps:GetWidth()
+            local sw = tonumber(rawW) or 16
+            if sx and (sRel == row or sRel == nil) then
+                anchorLeftX = sx + sw + ax
+            end
+        end
+    end
+    local labelLeftRel = math.max(geomLeftRel, anchorLeftX)
+
+    local extraRightW = GetRowExtraRightContentWidth(row, label, profitText)
+    local contentRightRel = labelLeftRel + labelWidth + extraRightW
+    local profitLeftRel = rowWidth - 6 - profitWidth
+    return (contentRightRel + 8) <= profitLeftRel
+end
+
+local function ClearRowIndicators(row)
+    if not row then return end
+    if row._msArrowBtn then
+        row._msArrowBtn.msRecipe = nil
+        row._msArrowBtn.msProfitData = nil
+        row._msArrowBtn:Hide()
+    end
+    if row._msProfitText then
+        row._msProfitText:SetText("")
+        row._msProfitText:Hide()
+    end
+    RestoreRowArrowShift(row)
+end
+
+local function EnsureRowIndicators(row)
+    if not row._msArrowBtn then
+        local btn = CreateFrame("Button", nil, row)
+        btn:SetSize(11, 16)
+        btn:SetPoint("LEFT", row, "LEFT", 0, 0)
+        if row.GetFrameLevel and btn.SetFrameLevel then
+            btn:SetFrameLevel(row:GetFrameLevel() + 2)
+        end
+        if btn.EnableMouse then btn:EnableMouse(true) end
+        if btn.RegisterForClicks then btn:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+
+        btn.chevrons = {}
+        for idx = 1, 3 do
+            local tex = btn:CreateTexture(nil, "OVERLAY")
+            tex:SetTexture(PROFIT_CHEVRON_TEXTURE)
+            tex:SetSize(9, 6)
+            tex:Hide()
+            btn.chevrons[idx] = tex
+        end
+
+        btn:SetScript("OnEnter", function(self)
+            if self.msRecipe and self.msProfitData then
+                ShowArrowProfitTooltip(self, self.msRecipe, self.msProfitData)
+            end
+        end)
+        btn:SetScript("OnLeave", function()
+            if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+        end)
+        btn:SetScript("OnClick", function(_, mouseButton)
+            if row.Click then
+                pcall(row.Click, row, mouseButton)
+            elseif row.GetScript then
+                local onClick = row:GetScript("OnClick")
+                if onClick then pcall(onClick, row, mouseButton) end
+            end
+        end)
+        btn:Hide()
+        row._msArrowBtn = btn
+    end
+
+    if not row._msProfitText then
+        local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+        fs:SetJustifyH("RIGHT")
+        if fs.SetWordWrap then fs:SetWordWrap(false) end
+        fs:Hide()
+        row._msProfitText = fs
+    end
+end
+
+local CHEVRON_LAYOUTS = {
+    [1] = { sizeW = 9, sizeH = 7, offsets = { 0 } },
+    [2] = { sizeW = 9, sizeH = 6, offsets = { 2.5, -2.5 } },
+    [3] = { sizeW = 9, sizeH = 5.5, offsets = { 4, 0, -4 } },
+}
+
+local function ApplyRecipeRowIndicators(row, recipe, profitData, showArrows, showGold, showROI)
+    if not row then return end
+    if not (showArrows or showGold or showROI) then
+        ClearRowIndicators(row)
+        return
+    end
+    if not HasValidDirectProfit(recipe, profitData) then
+        if row._msArrowBtn then
+            row._msArrowBtn.msRecipe = nil
+            row._msArrowBtn.msProfitData = nil
+            row._msArrowBtn:Hide()
+        end
+        if row._msProfitText then
+            row._msProfitText:SetText("")
+            row._msProfitText:Hide()
+        end
+        if showArrows then
+            ApplyRowArrowShift(row)
+        else
+            RestoreRowArrowShift(row)
+        end
+        return
+    end
+
+    EnsureRowIndicators(row)
+
+    local arrowBtn = row._msArrowBtn
+    local tier, dir = MarketSync.GetRecipeProfitArrowTier(profitData.directMarginPct)
+    if showArrows and tier > 0 and dir ~= 0 then
+        local layout = CHEVRON_LAYOUTS[tier] or CHEVRON_LAYOUTS[1]
+        for idx = 1, 3 do
+            local tex = arrowBtn.chevrons[idx]
+            local yOff = layout.offsets[idx]
+            if yOff ~= nil then
+                tex:ClearAllPoints()
+                tex:SetSize(layout.sizeW, layout.sizeH)
+                tex:SetPoint("CENTER", arrowBtn, "CENTER", 0, yOff)
+                if dir > 0 then
+                    local r, g, b = ProfitRGB(1, true)
+                    if tex.SetTexCoord then tex:SetTexCoord(0, 1, 0, 1) end
+                    if tex.SetVertexColor then tex:SetVertexColor(r, g, b, 1) end
+                else
+                    local r, g, b = ProfitRGB(-1, false)
+                    if tex.SetTexCoord then tex:SetTexCoord(0, 1, 1, 0) end
+                    if tex.SetVertexColor then tex:SetVertexColor(r, g, b, 1) end
+                end
+                tex:Show()
+            else
+                tex:Hide()
+            end
+        end
+        arrowBtn.msRecipe = recipe
+        arrowBtn.msProfitData = profitData
+        arrowBtn.msTier = tier
+        arrowBtn.msDir = dir
+        arrowBtn:Show()
+    else
+        arrowBtn.msRecipe = nil
+        arrowBtn.msProfitData = nil
+        arrowBtn.msTier = 0
+        arrowBtn.msDir = 0
+        arrowBtn:Hide()
+    end
+
+    if showArrows then
+        ApplyRowArrowShift(row)
+    else
+        RestoreRowArrowShift(row)
+    end
+
+    local profitText = row._msProfitText
+    if showGold or showROI then
+        local textStr = FormatCompactRowProfit(profitData, showGold, showROI)
+        if textStr and textStr ~= "" then
+            profitText:SetText(textStr)
+            if CanFitRowProfitText(row, profitText) then
+                profitText:Show()
+            else
+                profitText:SetText("")
+                profitText:Hide()
+            end
+        else
+            profitText:SetText("")
+            profitText:Hide()
+        end
+    else
+        profitText:SetText("")
+        profitText:Hide()
+    end
+end
+
+local function GetRecipeListDisplayFlags()
+    local enabled = (not MarketSyncDB) or (MarketSyncDB.EnableProfessionCraftInfo ~= false)
+    if not enabled then
+        return false, false, false
+    end
+    local showArrows = (not MarketSyncDB) or (MarketSyncDB.ShowRecipeListArrows ~= false)
+    local showGold = (MarketSyncDB and MarketSyncDB.ShowRecipeListGold == true) or false
+    local showROI = (MarketSyncDB and MarketSyncDB.ShowRecipeListROI == true) or false
+    return showArrows, showGold, showROI
+end
+
+local function GetCachedRecipeProfit(cacheKey, buildRecipeFn)
+    local now = GetTime and GetTime() or 0
+    if recipeListCacheTime > 0 and (now - recipeListCacheTime) > RECIPE_LIST_CACHE_TTL then
+        ClearRecipeListProfitCache()
+    end
+    if recipeListCacheTime == 0 then
+        recipeListCacheTime = now
+    end
+    local cached = recipeListProfitCache[cacheKey]
+    if cached ~= nil then
+        if cached == false then return nil, nil end
+        return cached.recipe, cached.profitData
+    end
+    local recipe = buildRecipeFn()
+    if not recipe or not MarketSync.CalculateRecipeProfit then
+        recipeListProfitCache[cacheKey] = false
+        return nil, nil
+    end
+    local profitData = MarketSync.CalculateRecipeProfit(recipe)
+    if not profitData or not profitData.costData then
+        recipeListProfitCache[cacheKey] = false
+        return nil, nil
+    end
+    recipeListProfitCache[cacheKey] = { recipe = recipe, profitData = profitData }
+    return recipe, profitData
+end
+
+local function BuildClassicRecipeFromIndex(recipeIndex, recipeName)
+    local numReagents = (GetTradeSkillNumReagents and GetTradeSkillNumReagents(recipeIndex)) or 0
+    if numReagents == 0 then return nil end
+
+    local recipeLink = GetTradeSkillItemLink and GetTradeSkillItemLink(recipeIndex)
+    local outputItemID = ItemIDFromLink(recipeLink)
+
+    local mats = {}
+    for r = 1, numReagents do
+        local rLink = GetTradeSkillReagentItemLink and GetTradeSkillReagentItemLink(recipeIndex, r)
+        local rID = ItemIDFromLink(rLink)
+        local count = 1
+        if GetTradeSkillReagentInfo then
+            _, _, count = GetTradeSkillReagentInfo(recipeIndex, r)
+        end
+        if rID then
+            table.insert(mats, { itemID = rID, qty = tonumber(count) or 1 })
+        end
+    end
+    if #mats == 0 then return nil end
+
+    local name = recipeName or (GetTradeSkillInfo and GetTradeSkillInfo(recipeIndex))
+    local minMade, maxMade = 1, 1
+    if GetTradeSkillNumMade then
+        local qMin, qMax = GetTradeSkillNumMade(recipeIndex)
+        minMade = math.max(1, tonumber(qMin) or 1)
+        maxMade = math.max(minMade, tonumber(qMax) or minMade)
+    end
+    local numMade = (minMade + maxMade) / 2
+
+    return {
+        name = name,
+        outputItemID = outputItemID,
+        outputQty = numMade,
+        outputQtyMin = minMade,
+        outputQtyMax = maxMade,
+        mats = mats,
+        recipeIndex = recipeIndex,
+    }
+end
+
+local function BuildModernRecipeFromID(recipeID, recipeInfo)
+    if not recipeID or not C_TradeSkillUI or not C_TradeSkillUI.GetRecipeSchematic then
+        return nil
+    end
+    local schematic = C_TradeSkillUI.GetRecipeSchematic(recipeID, false)
+    if not schematic or not schematic.reagentSlotSchematics or #schematic.reagentSlotSchematics == 0 then
+        return nil
+    end
+
+    local mats = {}
+    for _, slot in ipairs(schematic.reagentSlotSchematics) do
+        if slot.required ~= false then
+            local reqQty = tonumber(slot.quantityRequired) or 1
+            if type(slot.reagents) == "table" and #slot.reagents > 0 then
+                local firstReagent = slot.reagents[1]
+                local rItemID = firstReagent and tonumber(firstReagent.itemID)
+                if rItemID then
+                    table.insert(mats, { itemID = rItemID, qty = reqQty })
+                end
+            end
+        end
+    end
+    if #mats == 0 then return nil end
+
+    local outputItemID = tonumber(schematic.outputItemID)
+        or (recipeInfo and tonumber(recipeInfo.productID))
+    if not outputItemID and C_TradeSkillUI.GetRecipeItemLink then
+        outputItemID = ItemIDFromLink(C_TradeSkillUI.GetRecipeItemLink(recipeID))
+    end
+    local qMin = tonumber(schematic.quantityMin) or (recipeInfo and tonumber(recipeInfo.minMade))
+    local qMax = tonumber(schematic.quantityMax) or (recipeInfo and tonumber(recipeInfo.maxMade))
+    if (not qMin) and C_TradeSkillUI.GetRecipeNumMade then
+        local okMade, mMin, mMax = pcall(C_TradeSkillUI.GetRecipeNumMade, recipeID)
+        if okMade and mMin then
+            qMin = tonumber(mMin)
+            qMax = tonumber(mMax) or qMin
+        end
+    end
+    qMin = math.max(1, math.floor(qMin or 1))
+    qMax = math.max(qMin, math.floor(qMax or qMin))
+    local numMade = (qMin + qMax) / 2
+
+    return {
+        name = (recipeInfo and recipeInfo.name) or schematic.name,
+        outputItemID = outputItemID,
+        outputQty = numMade,
+        outputQtyMin = qMin,
+        outputQtyMax = qMax,
+        mats = mats,
+        recipeIndex = recipeID,
+    }
 end
 
 -- Resolve against the open profession, rather than cached indices from another
@@ -1071,13 +1878,14 @@ local function InitClassicTradeSkillHook()
             btnCraftList:Show()
 
             -- Labels: full-width clean lines below the reagent slots
+            local yieldTag = FormatYieldTag(cost)
             infoFrame.costLabel:ClearAllPoints()
             infoFrame.costLabel:SetPoint("TOPLEFT", infoFrame, "TOPLEFT", 0, 0)
             infoFrame.costLabel:SetWidth(286)
             if cost.optimalSavings > 0 then
-                infoFrame.costLabel:SetText(string.format("Cost: %s |cff00ff00(Optimal: %s)|r", directStr, groundUpStr))
+                infoFrame.costLabel:SetText(string.format("Cost%s: %s %s(Optimal: %s)|r", yieldTag, directStr, ProfitHex(1, true), groundUpStr))
             else
-                infoFrame.costLabel:SetText("Cost: " .. directStr)
+                infoFrame.costLabel:SetText("Cost" .. yieldTag .. ": " .. directStr)
             end
             infoFrame.costLabel:Show()
 
@@ -1118,7 +1926,7 @@ local function InitClassicTradeSkillHook()
             infoFrame.costLabel:ClearAllPoints()
             infoFrame.costLabel:SetPoint("TOPLEFT", infoFrame, "TOPLEFT", 0, 0)
             infoFrame.costLabel:SetWidth(width)
-            infoFrame.costLabel:SetText("To Craft: " .. directStr)
+            infoFrame.costLabel:SetText("To Craft" .. FormatYieldTag(cost) .. ": " .. directStr)
             infoFrame.costLabel:Show()
 
             infoFrame.groundUpLabel:ClearAllPoints()
@@ -1126,7 +1934,7 @@ local function InitClassicTradeSkillHook()
             infoFrame.groundUpLabel:SetWidth(width)
             if cost.optimalSavings > 0 then
                 local saveStr = FormatMoney(cost.optimalSavings)
-                infoFrame.groundUpLabel:SetText(string.format("Ground-Up: %s |cff00ff00(-%s / %d%%)|r", groundUpStr, saveStr, cost.optimalSavingsPct))
+                infoFrame.groundUpLabel:SetText(string.format("Ground-Up: %s %s(-%s / %d%%)|r", groundUpStr, ProfitHex(1, true), saveStr, cost.optimalSavingsPct))
             else
                 infoFrame.groundUpLabel:SetText("Ground-Up: " .. groundUpStr)
             end
@@ -1183,42 +1991,7 @@ local function InitClassicTradeSkillHook()
 
         -- Rich hover details for info frame
         infoFrame:SetScript("OnEnter", function(self)
-            if not self.currentRecipe then return end
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetText(self.currentRecipe.name or "Craft Information", 1, 0.82, 0)
-            GameTooltip:AddDoubleLine("Direct Craft Cost:", directStr, 0.9, 0.9, 0.9, 1, 1, 1)
-            if cost.optimalSavings > 0 then
-                local saveStr = FormatMoney(cost.optimalSavings)
-                GameTooltip:AddDoubleLine("Ground-Up Optimal:", string.format("%s (-%s / %d%%)", groundUpStr, saveStr, cost.optimalSavingsPct), 0.9, 0.9, 0.9, 0.2, 1, 0.2)
-            else
-                GameTooltip:AddDoubleLine("Ground-Up Cost:", groundUpStr, 0.9, 0.9, 0.9, 1, 1, 1)
-            end
-            if profitData.outputPrice > 0 then
-                GameTooltip:AddDoubleLine("AH Market Price:", FormatMoney(profitData.outputPrice), 0.9, 0.9, 0.9, 1, 1, 1)
-                local pVal = profitData.groundUpProfit
-                local pCol = (pVal >= 0) and "+ " or "- "
-                GameTooltip:AddDoubleLine("Estimated AH Profit:", string.format("%s%s (%d%%)", pCol, FormatMoney(math.abs(pVal)), profitData.groundUpMarginPct), 0.9, 0.9, 0.9, pVal >= 0 and 0.2 or 1, pVal >= 0 and 1 or 0.2, 0.2)
-            else
-                GameTooltip:AddDoubleLine("AH Market Price:", "No data", 0.9, 0.9, 0.9, 0.6, 0.6, 0.6)
-            end
-            if profitData.vendorRevenue and profitData.vendorRevenue > 0 then
-                GameTooltip:AddDoubleLine("Vendor Sell (0% cut):", FormatMoney(profitData.vendorRevenue), 0.9, 0.9, 0.9, 1, 1, 1)
-                if not cost.hasMissing then
-                    local vVal = profitData.vendorGroundUpProfit
-                    local vSign = (vVal >= 0) and "+ " or "- "
-                    GameTooltip:AddDoubleLine("Bulk Vendor Profit:", string.format("%s%s (%d%%)", vSign, FormatMoney(math.abs(vVal)), profitData.vendorGroundUpMarginPct), 0.9, 0.9, 0.9, vVal >= 0 and 0.2 or 1, vVal >= 0 and 1 or 0.35, 0.35)
-                end
-            end
-            if profitData.hasWarnings and #profitData.warnings > 0 then
-                GameTooltip:AddLine(" ")
-                for _, w in ipairs(profitData.warnings) do
-                    GameTooltip:AddLine("Warning: " .. w, 1, 0.6, 0.2, true)
-                end
-            end
-            GameTooltip:AddLine(" ")
-            GameTooltip:AddLine("Click Breakdown for interactive materials tree.", 0.6, 0.8, 1, true)
-            GameTooltip:AddLine("Click + Craft List to add to your shopping list.", 0.6, 0.8, 1, true)
-            GameTooltip:Show()
+            ShowProfessionInfoTooltip(self, self.currentRecipe, profitData, cost, directStr, groundUpStr)
         end)
         infoFrame:SetScript("OnLeave", function()
             GameTooltip:Hide()
@@ -1227,12 +2000,46 @@ local function InitClassicTradeSkillHook()
         infoFrame:Show()
     end
 
+    local function RefreshClassicRecipeList()
+        if not TradeSkillFrame or not TradeSkillFrame:IsShown() then return end
+        local showArrows, showGold, showROI = GetRecipeListDisplayFlags()
+        local numDisplayed = TRADE_SKILLS_DISPLAYED or 8
+        local offset = (FauxScrollFrame_GetOffset and TradeSkillListScrollFrame)
+            and FauxScrollFrame_GetOffset(TradeSkillListScrollFrame) or 0
+        for i = 1, numDisplayed do
+            local row = _G["TradeSkillSkill" .. i]
+            if row then
+                if (not (showArrows or showGold or showROI)) or (row.IsShown and not row:IsShown()) then
+                    ClearRowIndicators(row)
+                else
+                    local skillIndex = i + offset
+                    local skillName, skillType = GetTradeSkillInfo and GetTradeSkillInfo(skillIndex)
+                    if not skillName or skillType == "header" or skillType == "subheader" then
+                        ClearRowIndicators(row)
+                    else
+                        local cacheKey = "classic:" .. tostring(skillIndex) .. ":" .. tostring(skillName)
+                        local recipe, profitData = GetCachedRecipeProfit(cacheKey, function()
+                            return BuildClassicRecipeFromIndex(skillIndex, skillName)
+                        end)
+                        ApplyRecipeRowIndicators(row, recipe, profitData, showArrows, showGold, showROI)
+                    end
+                end
+            end
+        end
+    end
+
     hooksecurefunc("TradeSkillFrame_SetSelection", function()
         UpdateCraftingInfo()
+        RefreshClassicRecipeList()
     end)
+
+    if type(TradeSkillFrame_Update) == "function" then
+        hooksecurefunc("TradeSkillFrame_Update", RefreshClassicRecipeList)
+    end
 
     infoFrame:SetScript("OnShow", function()
         UpdateCraftingInfo()
+        RefreshClassicRecipeList()
     end)
     infoFrame:SetScript("OnHide", function()
         if treeFrame then treeFrame:Hide() end
@@ -1243,6 +2050,7 @@ local function InitClassicTradeSkillHook()
         if prevRefresh then prevRefresh() end
         if TradeSkillFrame and TradeSkillFrame:IsShown() then
             UpdateCraftingInfo()
+            RefreshClassicRecipeList()
         end
     end
 end
@@ -1263,7 +2071,7 @@ local function InitModernProfessionsHook()
     infoFrame:SetSize(330, 74)
     -- The default +1 child layer leaves native reagent selectors in front.
     infoFrame:SetFrameLevel(schematicForm:GetFrameLevel() + 1)
-    infoFrame:EnableMouse(false)
+    infoFrame:EnableMouse(true)
 
     infoFrame.costLabel = infoFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     infoFrame.costLabel:SetPoint("TOPLEFT", infoFrame, "TOPLEFT", 0, 0)
@@ -1389,13 +2197,14 @@ local function InitModernProfessionsHook()
         end
 
         local cost = profitData.costData
-
-        infoFrame.costLabel:SetText("To Craft: " .. FormatMoney(cost.directCraftCost))
-
+        local directStr = FormatMoney(cost.directCraftCost)
         local groundUpStr = FormatMoney(cost.groundUpCost)
+
+        infoFrame.costLabel:SetText("To Craft" .. FormatYieldTag(cost) .. ": " .. directStr)
+
         if cost.optimalSavings > 0 then
             local saveStr = FormatMoney(cost.optimalSavings)
-            infoFrame.groundUpLabel:SetText(string.format("Ground-Up: %s |cff00ff00(-%s / %d%%)|r", groundUpStr, saveStr, cost.optimalSavingsPct))
+            infoFrame.groundUpLabel:SetText(string.format("Ground-Up: %s %s(-%s / %d%%)|r", groundUpStr, ProfitHex(1, true), saveStr, cost.optimalSavingsPct))
         else
             infoFrame.groundUpLabel:SetText("Ground-Up: " .. groundUpStr)
         end
@@ -1442,13 +2251,71 @@ local function InitModernProfessionsHook()
         btnBreakdown:SetPoint("TOPLEFT", infoFrame.profitLabel, "BOTTOMLEFT", 0, -6)
         btnCraftList:SetPoint("LEFT", btnBreakdown, "RIGHT", 6, 0)
 
+        infoFrame:SetScript("OnEnter", function(self)
+            ShowProfessionInfoTooltip(self, self.currentRecipe, profitData, cost, directStr, groundUpStr)
+        end)
+        infoFrame:SetScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+
         infoFrame:Show()
     end
 
-    hooksecurefunc(schematicForm, "Init", UpdateModernCraftingInfo)
+    local function RefreshModernRecipeList()
+        local recipeList = ProfessionsFrame and ProfessionsFrame.CraftingPage
+            and ProfessionsFrame.CraftingPage.RecipeList
+        local scrollBox = type(recipeList) == "table" and recipeList.ScrollBox or nil
+        if type(scrollBox) ~= "table" or not scrollBox.ForEachFrame then return end
+
+        local showArrows, showGold, showROI = GetRecipeListDisplayFlags()
+        scrollBox:ForEachFrame(function(row)
+            if not (showArrows or showGold or showROI) then
+                ClearRowIndicators(row)
+                return
+            end
+            local elementData = row.GetElementData and row:GetElementData()
+            local data = elementData
+            if type(elementData) == "table" then
+                if type(elementData.GetData) == "function" then
+                    data = elementData:GetData()
+                elseif elementData.data then
+                    data = elementData.data
+                end
+            end
+            local recipeInfo = type(data) == "table" and data.recipeInfo or nil
+            if not recipeInfo or not recipeInfo.recipeID then
+                ClearRowIndicators(row)
+                return
+            end
+            local recipeID = recipeInfo.recipeID
+            local recipe, profitData = GetCachedRecipeProfit("modern:" .. tostring(recipeID), function()
+                return BuildModernRecipeFromID(recipeID, recipeInfo)
+            end)
+            ApplyRecipeRowIndicators(row, recipe, profitData, showArrows, showGold, showROI)
+        end)
+    end
+
+    hooksecurefunc(schematicForm, "Init", function()
+        UpdateModernCraftingInfo()
+        RefreshModernRecipeList()
+    end)
     if schematicForm.RegisterCallback and ProfessionsRecipeSchematicFormMixin and ProfessionsRecipeSchematicFormMixin.Event then
         schematicForm:RegisterCallback(ProfessionsRecipeSchematicFormMixin.Event.AllocationsModified, UpdateModernCraftingInfo)
         schematicForm:RegisterCallback(ProfessionsRecipeSchematicFormMixin.Event.UseBestQualityModified, UpdateModernCraftingInfo)
+    end
+
+    local recipeList = ProfessionsFrame.CraftingPage.RecipeList
+    local scrollBox = type(recipeList) == "table" and recipeList.ScrollBox or nil
+    if type(scrollBox) == "table" and scrollBox.RegisterCallback then
+        local evUpdate = ScrollBoxListMixin and ScrollBoxListMixin.Event and ScrollBoxListMixin.Event.OnUpdate or "OnUpdate"
+        local evAcquired = ScrollBoxListMixin and ScrollBoxListMixin.Event and ScrollBoxListMixin.Event.OnAcquiredFrame
+        pcall(scrollBox.RegisterCallback, scrollBox, evUpdate, RefreshModernRecipeList)
+        if evAcquired then
+            pcall(scrollBox.RegisterCallback, scrollBox, evAcquired, RefreshModernRecipeList)
+        end
+    end
+    if type(recipeList) == "table" and recipeList.HookScript then
+        pcall(recipeList.HookScript, recipeList, "OnShow", RefreshModernRecipeList)
     end
 
     local prevRefresh = MarketSync.RefreshCraftingInfoUI
@@ -1456,6 +2323,7 @@ local function InitModernProfessionsHook()
         if prevRefresh then prevRefresh() end
         if ProfessionsFrame and ProfessionsFrame:IsShown() then
             UpdateModernCraftingInfo()
+            RefreshModernRecipeList()
         end
     end
 end
@@ -1482,6 +2350,7 @@ hookWatcher:SetScript("OnEvent", function(self, event, arg1)
     if event == "CRAFT_SHOW" then
         InitClassicCraftItemHooks()
     elseif event == "TRADE_SKILL_SHOW" then
+        ClearRecipeListProfitCache()
         InitClassicTradeSkillHook()
     elseif event == "ADDON_LOADED" then
         if arg1 == "Blizzard_TradeSkillUI" or arg1 == "Blizzard_CraftUI" then

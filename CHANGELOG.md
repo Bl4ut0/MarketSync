@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.8-rc4] - 2026-12-17
+
+### Added
+- **Profession Recipe-List Profit Indicators**: Added 1–3 stacked chevron profit/loss arrows (`1–19%`, `20–49%`, `50%+` Direct AH ROI) in the far-left gutter of every recipe row on both Forever/Modern (`ProfessionsFrame`) and Classic (`TradeSkillFrame`), with a detailed hover tooltip showing Direct AH Craft Cost, Net AH Sale (`-5%`), Direct AH Profit/ROI (including min–max yield ranges), optional Ground-Up Optimal savings, and Direct Vendor Profit.
+- **Right-Edge Gold Profit & ROI % with Smart Overlap Protection**: Added optional right-aligned compact Gold Profit and ROI % columns on recipe rows (`ShowRecipeListArrows` enabled by default; `ShowRecipeListGold` and `ShowRecipeListROI` disabled by default in both Blizzard AddOn Settings and MarketSync Settings across all 15 locales). Automatically hides right-edge Gold/ROI text on rows where the full recipe name or craftable quantity (`[N]`) would collide, keeping the spell name and left-edge profit arrows clean.
+- **Colorblind Accessibility Modes**: Added a live **Colorblind Mode** selector in Blizzard AddOn Settings and MarketSync Settings supporting **Off (Green / Red)**, **Auto (Match WoW `colorblindSimulator` CVar)**, **Protanopia (Red-Blind)**, **Deuteranopia (Green-Blind)**, **Tritanopia (Blue-Yellow)**, and **High Contrast (Monochrome)** across profession arrows, Gold/ROI text, profession overlays, Breakdown summaries, hover/item tooltips, and Processing tables.
+
+### Fixed
+- **Multi-Yield & Range-Yield Craft Profitability**: Fixed crafting cost, profit, and ROI calculations across item tooltips, Profession overlays, Breakdown drawer, and Processing tables to account for multi-output (`x2`, `x200`) and range-output (`x2-4`) recipes, displaying min–max profit and ROI ranges where applicable.
+- **Sidecar Craft Tab Preservation on AH Buy**: Left-clicking a `BUY:` material inside the Sidecar Craft tab now searches the Auction House without kicking the Sidecar away from the Craft tab.
+- **Breakdown Save Craft Override Persistence**: Clicking **Save Craft...** in Materials & Crafting Choices after switching strategy (such as **Optimal** or **Buy Finished**) now materializes every resolved node's Craft/Buy and Buy/Provide state cleanly, overwriting stale saved overrides.
+
 ## [0.9.8-rc3] - 2026-12-14
 
 ### Added

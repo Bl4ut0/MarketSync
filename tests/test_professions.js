@@ -1533,4 +1533,61 @@ test('modern C_TradeSkillUI scan rejects unready/foreign recipes, allows fast pr
   `);
 });
 
+test('CalculateRecipeProfit and tooltips compute multi-yield and min-max range profitability accurately', () => {
+  const L = createLuaState();
+  execLua(L, `
+    -- Mock a range-yield recipe: 1x mat (cost 200c) -> yields 2-4 output items (100c AH ea, 60c vendor ea)
+    -- AH net (95%): min 2*100*0.95 = 190c (-10c, -5% ROI), max 4*100*0.95 = 380c (+180c, +90% ROI)
+    -- Vendor (100%): min 2*60 = 120c (-80c, -40% ROI), max 4*60 = 240c (+40c, +20% ROI)
+    MarketSync.GetAuctionPrice = function(id)
+      local n = tonumber(id)
+      if n == 50001 then return 100 end
+      if n == 50002 then return 200 end
+      return nil
+    end
+    MarketSync.GetAuctionAge = function() return 0 end
+    local rangeRecipe = {
+      name = "Range Bomb",
+      outputItemID = 50001,
+      outputQty = 3,
+      outputQtyMin = 2,
+      outputQtyMax = 4,
+      vendorSellPrice = 60,
+      mats = { { itemID = 50002, qty = 1 } },
+    }
+    local p = MarketSync.CalculateRecipeProfit(rangeRecipe, nil, 1)
+    assert(p.hasYieldRange == true and p.outputQtyMin == 2 and p.outputQtyMax == 4)
+    assert(p.netRevenueMin == 190 and p.netRevenueMax == 380)
+    assert(p.groundUpProfitMin == -10 and p.groundUpProfitMax == 180)
+    assert(p.groundUpMarginPctMin == -5 and p.groundUpMarginPctMax == 90)
+    assert(p.vendorRevenueMin == 120 and p.vendorRevenueMax == 240)
+    assert(p.vendorGroundUpProfitMin == -80 and p.vendorGroundUpProfitMax == 40)
+    assert(p.isVendorShuffle == false, "Vendor shuffle must only flag when guaranteed min yield is profitable")
+
+    -- Batch multiplier x2 scales yield range cleanly to 4-8
+    local p2 = MarketSync.CalculateRecipeProfit(rangeRecipe, nil, 2)
+    assert(p2.outputQtyMin == 4 and p2.outputQtyMax == 8)
+    assert(p2.groundUpProfitMin == -20 and p2.groundUpProfitMax == 360)
+
+    -- Fixed multi-yield recipe (x200 ammo): 1x mat (400c) -> 200x ammo @ 3c AH ea = 600c gross, 570c net (+170c)
+    MarketSync.GetAuctionPrice = function(id)
+      local n = tonumber(id)
+      if n == 50003 then return 3 end
+      if n == 50004 then return 400 end
+      return nil
+    end
+    local ammoRecipe = {
+      name = "Crafted Heavy Shot",
+      outputItemID = 50003,
+      outputQty = 200,
+      outputQtyMin = 200,
+      outputQtyMax = 200,
+      vendorSellPrice = 0,
+      mats = { { itemID = 50004, qty = 1 } },
+    }
+    local pa = MarketSync.CalculateRecipeProfit(ammoRecipe, nil, 1)
+    assert(pa.hasYieldRange == false and pa.outputQty == 200 and pa.netRevenue == 570 and pa.groundUpProfit == 170)
+  `);
+});
+
 console.log(`\nAll ${passed} profession tests passed successfully!`);

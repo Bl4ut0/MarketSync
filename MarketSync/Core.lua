@@ -251,7 +251,7 @@ local function PopulateAddonSettings(panel)
     end)
 
     local canvas = CreateFrame("Frame", "MarketSyncConfigCanvas", scroll)
-    canvas:SetSize(570, 1600)
+    canvas:SetSize(570, 1760)
     scroll:SetScrollChild(canvas)
 
     local function AttachTooltip(frame, text)
@@ -513,7 +513,7 @@ local function PopulateAddonSettings(panel)
     -- ================================================================
     -- CARD 2: PROFESSIONS & CRAFTING (Out of Beta!)
     -- ================================================================
-    local cardProf = CreateCard(565, 100, cardHistory, -16)
+    local cardProf = CreateCard(565, 240, cardHistory, -16)
 
     local hProf = cardProf:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     hProf:SetPoint("TOPLEFT", 16, -14)
@@ -528,6 +528,63 @@ local function PopulateAddonSettings(panel)
         "EnableProfessionCraftInfo", true, function(val)
             if MarketSync.RefreshCraftingInfoUI then MarketSync.RefreshCraftingInfoUI() end
         end)
+
+    CreateOptCheckbox(cardProf, 16, -84, MarketSync.L("PROF_LIST_ARROWS"),
+        MarketSync.L("PROF_LIST_ARROWS_DESC"),
+        "ShowRecipeListArrows", true, function(val)
+            if MarketSync.RefreshCraftingInfoUI then MarketSync.RefreshCraftingInfoUI() end
+        end)
+
+    CreateOptCheckbox(cardProf, 16, -114, MarketSync.L("PROF_LIST_GOLD"),
+        MarketSync.L("PROF_LIST_GOLD_DESC"),
+        "ShowRecipeListGold", false, function(val)
+            if MarketSync.RefreshCraftingInfoUI then MarketSync.RefreshCraftingInfoUI() end
+        end)
+
+    CreateOptCheckbox(cardProf, 16, -144, MarketSync.L("PROF_LIST_ROI"),
+        MarketSync.L("PROF_LIST_ROI_DESC"),
+        "ShowRecipeListROI", false, function(val)
+            if MarketSync.RefreshCraftingInfoUI then MarketSync.RefreshCraftingInfoUI() end
+        end)
+
+    local cbHeader = cardProf:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    cbHeader:SetPoint("TOPLEFT", 16, -184)
+    cbHeader:SetText("|cffffd700" .. MarketSync.L("CB_MODE") .. "|r")
+
+    local cbDropdown = CreateFrame("Frame", "MarketSyncAddonColorblindDropdown", cardProf, "UIDropDownMenuTemplate")
+    cbDropdown:SetPoint("LEFT", cbHeader, "RIGHT", -10, -2)
+    if UIDropDownMenu_SetWidth then UIDropDownMenu_SetWidth(cbDropdown, 190) end
+    AttachTooltip(cbDropdown, MarketSync.L("CB_MODE_DESC"))
+
+    local cbPreview = cardProf:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    cbPreview:SetPoint("LEFT", cbDropdown, "RIGHT", -6, 2)
+
+    local function ShowColorblindChoice()
+        local pref = MarketSync.GetColorblindModePreference and MarketSync.GetColorblindModePreference() or "off"
+        local label = MarketSync.GetColorblindModeLabel and MarketSync.GetColorblindModeLabel(pref) or pref
+        if UIDropDownMenu_SetText then UIDropDownMenu_SetText(cbDropdown, label) end
+        local p = MarketSync.GetProfitColors and MarketSync.GetProfitColors()
+        if p then
+            cbPreview:SetText(p.gainHex .. "+25% Gain|r  |cff888888/|r  " .. p.lossHex .. "-25% Loss|r")
+        end
+    end
+    if UIDropDownMenu_Initialize then
+        UIDropDownMenu_Initialize(cbDropdown, function()
+            for _, modeKey in ipairs(MarketSync.COLORBLIND_MODE_ORDER or {}) do
+                local info = UIDropDownMenu_CreateInfo()
+                info.text = MarketSync.GetColorblindModeLabel and MarketSync.GetColorblindModeLabel(modeKey) or modeKey
+                info.value = modeKey
+                info.checked = (MarketSync.GetColorblindModePreference and MarketSync.GetColorblindModePreference() == modeKey)
+                info.func = function()
+                    if MarketSync.SetColorblindMode then MarketSync.SetColorblindMode(modeKey) end
+                    ShowColorblindChoice()
+                    if CloseDropDownMenus then CloseDropDownMenus() end
+                end
+                if UIDropDownMenu_AddButton then UIDropDownMenu_AddButton(info) end
+            end
+        end)
+    end
+    table.insert(refreshControls, ShowColorblindChoice)
 
     -- ================================================================
     -- CARD 3: AUCTION HOUSE & SCANNING

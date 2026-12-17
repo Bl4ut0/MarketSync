@@ -698,6 +698,10 @@ function MarketSync.InitializeDB()
     if MarketSyncDB.EnableTooltipProb == nil then MarketSyncDB.EnableTooltipProb = true end
     if MarketSyncDB.EnableTooltipAuctionPrice == nil then MarketSyncDB.EnableTooltipAuctionPrice = true end
     if MarketSyncDB.EnableProfessionCraftInfo == nil then MarketSyncDB.EnableProfessionCraftInfo = true end
+    if MarketSyncDB.ShowRecipeListArrows == nil then MarketSyncDB.ShowRecipeListArrows = true end
+    if MarketSyncDB.ShowRecipeListGold == nil then MarketSyncDB.ShowRecipeListGold = false end
+    if MarketSyncDB.ShowRecipeListROI == nil then MarketSyncDB.ShowRecipeListROI = false end
+    if MarketSyncDB.ColorblindMode == nil then MarketSyncDB.ColorblindMode = "off" end
     if MarketSyncDB.EnableTooltipCraftCost == nil then MarketSyncDB.EnableTooltipCraftCost = true end
     if MarketSyncDB.ShowItemsOnOtherCharacters == nil then MarketSyncDB.ShowItemsOnOtherCharacters = true end
     if MarketSyncDB.TooltipModifier == nil then MarketSyncDB.TooltipModifier = "SHIFT" end
@@ -3264,6 +3268,158 @@ end
 
 function MarketSync.IsForeverAuctionStyle()
     return MarketSync.GetClientFlavor() == "forever" and not MarketSync.IsLegacyUITheme()
+end
+
+-- ================================================================
+-- ACCESSIBILITY: COLORBLIND PROFIT / LOSS PALETTES
+-- ================================================================
+
+MarketSync.COLORBLIND_MODE_ORDER = {
+    "off",
+    "auto",
+    "protanopia",
+    "deuteranopia",
+    "tritanopia",
+    "achromatopsia",
+}
+
+MarketSync.COLORBLIND_PALETTES = {
+    off = {
+        gainHex = "|cff33f24d",
+        lossHex = "|cffff4040",
+        neutralHex = "|cff999999",
+        gainRGB = { 0.20, 0.95, 0.30 },
+        lossRGB = { 1.00, 0.25, 0.25 },
+        neutralRGB = { 0.60, 0.60, 0.60 },
+    },
+    protanopia = {
+        gainHex = "|cff4da6ff",
+        lossHex = "|cffffb000",
+        neutralHex = "|cff999999",
+        gainRGB = { 0.30, 0.65, 1.00 },
+        lossRGB = { 1.00, 0.69, 0.00 },
+        neutralRGB = { 0.60, 0.60, 0.60 },
+    },
+    deuteranopia = {
+        gainHex = "|cff56b4e9",
+        lossHex = "|cffe66100",
+        neutralHex = "|cff999999",
+        gainRGB = { 0.34, 0.71, 0.91 },
+        lossRGB = { 0.90, 0.38, 0.00 },
+        neutralRGB = { 0.60, 0.60, 0.60 },
+    },
+    tritanopia = {
+        gainHex = "|cff00e5e5",
+        lossHex = "|cffff4d6d",
+        neutralHex = "|cff999999",
+        gainRGB = { 0.00, 0.90, 0.90 },
+        lossRGB = { 1.00, 0.30, 0.43 },
+        neutralRGB = { 0.60, 0.60, 0.60 },
+    },
+    achromatopsia = {
+        gainHex = "|cffffffff",
+        lossHex = "|cff8c8c8c",
+        neutralHex = "|cff666666",
+        gainRGB = { 1.00, 1.00, 1.00 },
+        lossRGB = { 0.55, 0.55, 0.55 },
+        neutralRGB = { 0.40, 0.40, 0.40 },
+    },
+}
+
+local VALID_COLORBLIND_MODES = {}
+for _, modeKey in ipairs(MarketSync.COLORBLIND_MODE_ORDER) do
+    VALID_COLORBLIND_MODES[modeKey] = true
+end
+
+local COLORBLIND_LABEL_KEYS = {
+    off = { key = "CB_OFF", fallback = "Off (Green / Red)" },
+    auto = { key = "CB_AUTO", fallback = "Auto (Match WoW)" },
+    protanopia = { key = "CB_PROTANOPIA", fallback = "Protanopia (Red-Blind)" },
+    deuteranopia = { key = "CB_DEUTERANOPIA", fallback = "Deuteranopia (Green-Blind)" },
+    tritanopia = { key = "CB_TRITANOPIA", fallback = "Tritanopia (Blue-Yellow)" },
+    achromatopsia = { key = "CB_ACHROMATOPSIA", fallback = "High Contrast (Monochrome)" },
+}
+
+function MarketSync.GetColorblindModePreference()
+    local pref = MarketSyncDB and MarketSyncDB.ColorblindMode
+    if pref and VALID_COLORBLIND_MODES[pref] then
+        return pref
+    end
+    return "off"
+end
+
+function MarketSync.GetActiveColorblindMode()
+    local pref = MarketSync.GetColorblindModePreference()
+    if pref == "auto" then
+        local raw = nil
+        if C_CVar and C_CVar.GetCVar then
+            local ok, val = pcall(C_CVar.GetCVar, "colorblindSimulator")
+            if ok then raw = val end
+        end
+        if raw == nil and GetCVar then
+            local ok, val = pcall(GetCVar, "colorblindSimulator")
+            if ok then raw = val end
+        end
+        local sim = tonumber(raw) or 0
+        if sim == 1 then return "protanopia" end
+        if sim == 2 then return "deuteranopia" end
+        if sim == 3 then return "tritanopia" end
+        return "off"
+    end
+    return MarketSync.COLORBLIND_PALETTES[pref] and pref or "off"
+end
+
+function MarketSync.GetColorblindModeLabel(modeKey)
+    local entry = COLORBLIND_LABEL_KEYS[modeKey] or COLORBLIND_LABEL_KEYS.off
+    if MarketSync.L then
+        local text = MarketSync.L(entry.key)
+        if text and text ~= entry.key then
+            return text
+        end
+    end
+    return entry.fallback
+end
+
+function MarketSync.GetProfitColors()
+    local active = MarketSync.GetActiveColorblindMode()
+    return MarketSync.COLORBLIND_PALETTES[active] or MarketSync.COLORBLIND_PALETTES.off
+end
+
+function MarketSync.GetProfitColorHex(value, zeroIsGain)
+    local p = MarketSync.GetProfitColors()
+    local v = tonumber(value) or 0
+    if v > 0 or (v == 0 and zeroIsGain) then
+        return p.gainHex
+    elseif v < 0 then
+        return p.lossHex
+    end
+    return p.neutralHex
+end
+
+function MarketSync.GetProfitColorRGB(value, zeroIsGain)
+    local p = MarketSync.GetProfitColors()
+    local v = tonumber(value) or 0
+    local rgb = p.neutralRGB
+    if v > 0 or (v == 0 and zeroIsGain) then
+        rgb = p.gainRGB
+    elseif v < 0 then
+        rgb = p.lossRGB
+    end
+    return rgb[1], rgb[2], rgb[3]
+end
+
+function MarketSync.SetColorblindMode(mode)
+    if not VALID_COLORBLIND_MODES[mode] then return false end
+    if MarketSyncDB then
+        MarketSyncDB.ColorblindMode = mode
+    end
+    if MarketSync.RefreshCraftingInfoUI then
+        MarketSync.RefreshCraftingInfoUI()
+    end
+    if MarketSync.RefreshProcessingProfessionPanels then
+        MarketSync.RefreshProcessingProfessionPanels()
+    end
+    return true
 end
 
 function MarketSync.CreateForeverAuctionRowHighlight(row, selected)
