@@ -25,89 +25,171 @@ local function ExtractDBKey(keyOrLink)
 end
 
 local function GetGuildRecord(keyOrLink)
-    if not MarketSync.GetRealmDB then return nil end
+    if not MarketSync.GetRealmDB then return nil, false end
     local db = MarketSync.GetRealmDB()
     local id, suffix
     if MarketSync.ParseItemIDFromDBKey then id, suffix = MarketSync.ParseItemIDFromDBKey(keyOrLink) end
     local key = id and (suffix and suffix ~= 0 and string.format("p:%d:%d", id, suffix) or tostring(id))
+    local extKey = ExtractDBKey(keyOrLink)
+    local guildData = db.GuildData
     -- Your scans are stored only in PersonalData; use the newer of the two.
     if MarketSync.PickNewestMarketEntry then
         local row = (key and MarketSync.PickNewestMarketEntry(db, key))
-            or MarketSync.PickNewestMarketEntry(db, ExtractDBKey(keyOrLink))
-        if row then return row end
+            or MarketSync.PickNewestMarketEntry(db, extKey)
+        if row then
+            local fromGuild = guildData ~= nil and ((key and row == guildData[key]) or (extKey and row == guildData[extKey]))
+            return row, fromGuild
+        end
     end
-    return db.GuildData and ((key and db.GuildData[key]) or db.GuildData[ExtractDBKey(keyOrLink)])
+    local gRow = guildData and ((key and guildData[key]) or guildData[extKey])
+    return gRow, gRow ~= nil
+end
+
+local function GetRecordObservedAt(record)
+    if type(record) ~= "table" then return nil end
+    local observed = tonumber(record.observedAt)
+    if observed and observed > 0 then return observed end
+    local d = tonumber(record.d)
+    if d and d > 0 and MarketSync.ScanDayToTimestamp then
+        return MarketSync.ScanDayToTimestamp(d)
+    end
+    return nil
+end
+
+local function GetLiveAuctionatorPriceAndAge(keyOrLink)
+    local aPrice, aAgeDays = nil, nil
+    local api = Auctionator and Auctionator.API and Auctionator.API.v1
+    local isNumeric = type(keyOrLink) == "number" or (type(keyOrLink) == "string" and keyOrLink:match("^%d+$") ~= nil)
+    if api then
+        if isNumeric then
+            local okP, p = pcall(api.GetAuctionPriceByItemID, ADDON_NAME, tonumber(keyOrLink))
+            if okP and type(p) == "number" and p > 0 then aPrice = p end
+            local okA, a = pcall(api.GetAuctionAgeByItemID, ADDON_NAME, tonumber(keyOrLink))
+            if okA and type(a) == "number" and a >= 0 then aAgeDays = a end
+        else
+            local okP, p = pcall(api.GetAuctionPriceByItemLink, ADDON_NAME, tostring(keyOrLink))
+            if okP and type(p) == "number" and p > 0 then aPrice = p end
+            local okA, a = pcall(api.GetAuctionAgeByItemLink, ADDON_NAME, tostring(keyOrLink))
+            if okA and type(a) == "number" and a >= 0 then aAgeDays = a end
+        end
+    elseif Auctionator and Auctionator.Database and Auctionator.Database.db then
+        local db = Auctionator.Database.db
+        local dbKey = ExtractDBKey(keyOrLink)
+        local bareKey = dbKey and dbKey:match("^i:(%d+)$")
+        local matchKey = (dbKey and db[dbKey] and dbKey) or (bareKey and db[bareKey] and bareKey) or nil
+        local row = matchKey and db[matchKey]
+        if type(row) == "table" and tonumber(row.m) and tonumber(row.m) > 0 then
+            aPrice = tonumber(row.m)
+            if type(Auctionator.Database.GetPriceAge) == "function" then
+                local okA, a = pcall(Auctionator.Database.GetPriceAge, Auctionator.Database, matchKey)
+                if okA and type(a) == "number" and a >= 0 then aAgeDays = a end
+            end
+        end
+    end
+    return aPrice, aAgeDays
+end
+
+local function GetLastAuctionatorScanTime()
+    local mem = tonumber(MarketSync._lastAuctionatorDBUpdate) or 0
+    local dbT = tonumber(MarketSyncDB and MarketSyncDB.LastAuctionatorScanTime) or 0
+    return math.max(mem, dbT)
+end
+
+local function EstimateAuctionatorSeenAt(aAgeDays)
+    if aAgeDays == nil then return nil end
+    local now = time()
+    if aAgeDays == 0 then
+        local lastUpd = GetLastAuctionatorScanTime()
+        if lastUpd > 0 and (now - lastUpd) < 86400 and lastUpd <= now then
+            return lastUpd
+        end
+        -- Auctionator age 0 means "scanned sometime today" (integer day precision).
+        -- Anchor to start of today UTC rather than time() so an older same-day scan
+        -- never overrides a fresher minute-stamped guild sync.
+        return math.floor(now / 86400) * 86400
+    end
+    return math.max(0, now - (aAgeDays * 86400))
+end
+
+local function ResolveBestQuote(keyOrLink)
+    local record, isFromGuild = GetGuildRecord(keyOrLink)
+    local recPrice = (record and tonumber(record.m) and tonumber(record.m) > 0) and tonumber(record.m) or nil
+    local recTime = recPrice and GetRecordObservedAt(record) or nil
+    local recAgeDays = recTime and (math.max(0, time() - recTime) / 86400) or nil
+
+    local aPrice, aAgeDays = GetLiveAuctionatorPriceAndAge(keyOrLink)
+
+    if recPrice and not aPrice then
+        return recPrice, recAgeDays, recTime, (record.source or "guild-market"), record.available
+    end
+    if aPrice and not recPrice then
+        return aPrice, aAgeDays, EstimateAuctionatorSeenAt(aAgeDays), "Auctionator", nil
+    end
+    if not recPrice and not aPrice then
+        return nil, nil, nil, nil, nil
+    end
+
+    -- Both MarketSync's record and Auctionator's live DB have prices: pick the fresher source.
+    local useAuctionator = false
+    if aAgeDays ~= nil and recAgeDays ~= nil then
+        local aWhole = math.floor(aAgeDays)
+        local recWhole = math.floor(recAgeDays)
+        if aWhole < recWhole then
+            useAuctionator = true
+        elseif aWhole == recWhole and aWhole == 0 then
+            -- Both scanned today: Auctionator wins over Data Pack rows, over local personal
+            -- rows when Auctionator is the active scanner, or when Auctionator updated at/after
+            -- the MarketSync record. A strictly newer Guild Sync received after Auctionator's
+            -- last DB update still wins.
+            local lastAuct = GetLastAuctionatorScanTime()
+            local isGuildPeer = isFromGuild or (record.source ~= nil and record.source ~= "Data Pack")
+            if record.source == "Data Pack" then
+                useAuctionator = true
+            elseif lastAuct > 0 and (recTime or 0) <= lastAuct then
+                useAuctionator = true
+            elseif (not isGuildPeer) and (MarketSyncDB and MarketSyncDB.UseAuctionatorScanner == true) then
+                useAuctionator = true
+            end
+        end
+    elseif recTime == nil then
+        useAuctionator = true
+    elseif aAgeDays == nil and MarketSyncDB and MarketSyncDB.UseAuctionatorScanner == true and not isFromGuild and record.source == nil then
+        useAuctionator = true
+    end
+
+    if useAuctionator then
+        return aPrice, aAgeDays, EstimateAuctionatorSeenAt(aAgeDays), "Auctionator", nil
+    end
+    return recPrice, recAgeDays, recTime, (record.source or "guild-market"), record.available
 end
 
 function AuctionatorProvider.GetPrice(keyOrLink)
-    local record = GetGuildRecord(keyOrLink)
-    if record and record.m and record.m > 0 then return record.m end
-    if not (Auctionator and Auctionator.API and Auctionator.API.v1) then
-        if Auctionator and Auctionator.Database and Auctionator.Database.db then
-            local dbKey = ExtractDBKey(keyOrLink)
-            local row = dbKey and Auctionator.Database.db[dbKey]
-            return row and row.m
-        end
-        return nil
-    end
-
-    if type(keyOrLink) == "number" or (type(keyOrLink) == "string" and keyOrLink:match("^%d+$")) then
-        local ok, price = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, ADDON_NAME, tonumber(keyOrLink))
-        return ok and price or nil
-    end
-
-    local ok, price = pcall(Auctionator.API.v1.GetAuctionPriceByItemLink, ADDON_NAME, tostring(keyOrLink))
-    return ok and price or nil
+    local price = ResolveBestQuote(keyOrLink)
+    return price
 end
 
 function AuctionatorProvider.GetPriceAge(keyOrLink)
-    local record = GetGuildRecord(keyOrLink)
-    if record then
-        local observed = tonumber(record.observedAt)
-            or (tonumber(record.d) and tonumber(record.d) > 0 and MarketSync.ScanDayToTimestamp(record.d))
-        return observed and math.max(0, time() - observed) / 86400 or nil
-    end
-    if not (Auctionator and Auctionator.API and Auctionator.API.v1) then
-        if Auctionator and Auctionator.Database and type(Auctionator.Database.GetPriceAge) == "function" then
-            local dbKey = ExtractDBKey(keyOrLink)
-            return dbKey and Auctionator.Database:GetPriceAge(dbKey) or nil
-        end
-        return nil
-    end
-
-    if type(keyOrLink) == "number" or (type(keyOrLink) == "string" and keyOrLink:match("^%d+$")) then
-        local ok, age = pcall(Auctionator.API.v1.GetAuctionAgeByItemID, ADDON_NAME, tonumber(keyOrLink))
-        return ok and age or nil
-    end
-
-    local ok, age = pcall(Auctionator.API.v1.GetAuctionAgeByItemLink, ADDON_NAME, tostring(keyOrLink))
-    return ok and age or nil
+    local _, ageDays = ResolveBestQuote(keyOrLink)
+    return ageDays
 end
 
 function AuctionatorProvider.GetSnapshot(keyOrLink)
-    local record = GetGuildRecord(keyOrLink)
-    if record and record.m and record.m > 0 then
-        local age = AuctionatorProvider.GetPriceAge(keyOrLink)
-        return { minUnitPrice = record.m, available = record.available,
-            seenAt = age and (time() - age * 86400) or nil, complete = true,
-            source = record.source or "guild-market", coverage = "full" }
-    end
-    local price = AuctionatorProvider.GetPrice(keyOrLink)
+    local price, _, seenAt, source, available = ResolveBestQuote(keyOrLink)
     if not price then return nil end
-    local ageDays = AuctionatorProvider.GetPriceAge(keyOrLink)
-    local ageSeconds = ageDays and (ageDays * 86400) or 0
     return {
         minUnitPrice = price,
-        available = nil,
-        seenAt = time() - ageSeconds,
+        available = available,
+        seenAt = seenAt,
         complete = true,
-        source = "auctionator",
+        source = source,
         coverage = "full",
     }
 end
 
 function AuctionatorProvider.GetCurrentBucket()
-    local dayZero = Auctionator and Auctionator.Constants and Auctionator.Constants.SCAN_DAY_0 or 1600000000
+    local dayZero = (Auctionator and Auctionator.Constants and Auctionator.Constants.SCAN_DAY_0)
+        or MarketSync.SCAN_DAY_0
+        or 1577836800
     return math.floor((time() - dayZero) / 1800)
 end
 

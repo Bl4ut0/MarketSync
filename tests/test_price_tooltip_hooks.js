@@ -185,4 +185,78 @@ test('Crafting and Processing price from the newest of Personal and Guild', `
   Auctionator = api
 `);
 
+test('Data Pack loader initializes MarketSyncData before LoadAddOn and reports load errors instead of 0 imported', `
+  local savedContext = MarketSync.GetDataPackMarketContext
+  local savedAddOns = C_AddOns
+  local savedShow = StaticPopup_Show
+  MarketSync.GetDataPackMarketContext = function()
+    return {
+      flavor = "forever",
+      region = "us",
+      partitionKeys = { "pvp@Horde" },
+      candidateAddons = { "MarketSyncData_Forever_pvp_Horde" },
+      marketLabel = "pvp / Horde",
+    }
+  end
+
+  -- Case 1: Standalone pack blocked by DEP_MISSING shows MARKETSYNC_DATAPACK_LOAD_FAILED and clears prompted time
+  MarketSyncData = nil
+  MarketSyncDataDB = nil
+  MarketSync.ResetDataPackCache()
+  C_AddOns = {
+    GetAddOnMetadata = function(addon, field)
+      if addon == "MarketSyncData_Forever_pvp_Horde" then
+        return ({ ["X-PackDate"] = "2026-12-17", ["X-PackLastSlot"] = "1797498349" })[field]
+      end
+    end,
+    IsAddOnLoaded = function() return false end,
+    GetAddOnInfo = function(name)
+      if name == "MarketSyncData_Forever_pvp_Horde" then
+        return name, name, "", false, "DEP_MISSING"
+      end
+    end,
+    GetAddOnEnableState = function() return 2 end,
+    LoadAddOn = function() return false, "DEP_MISSING" end,
+  }
+  local shownPopups = {}
+  StaticPopupDialogs = StaticPopupDialogs or {}
+  StaticPopup_Show = function(which, a, b) shownPopups[#shownPopups + 1] = { which = which, a = a, b = b } end
+  MarketSyncDB.DataPackPromptedTime = nil
+  local db = MarketSync.GetRealmDB()
+  db.FullScanTime, db.SwarmTSF = 1796000000, 1796000000
+
+  MarketSync.CheckDataPackOnStartup()
+  assert(#shownPopups == 1 and shownPopups[1].which == "MARKETSYNC_DATAPACK_NEWER", "startup should offer newer pack")
+  StaticPopupDialogs["MARKETSYNC_DATAPACK_NEWER"].OnAccept()
+  assert(#shownPopups == 2 and shownPopups[2].which == "MARKETSYNC_DATAPACK_LOAD_FAILED",
+    "failed pack load must show MARKETSYNC_DATAPACK_LOAD_FAILED instead of 0 imported, got " .. tostring(shownPopups[2] and shownPopups[2].which))
+  assert(tostring(shownPopups[2].b):find("dependency is missing", 1, true), "must explain missing dependency")
+  assert(MarketSyncDB.DataPackPromptedTime == nil, "prompted timestamp must reset on load failure so user can retry")
+
+  -- Case 2: Standalone pack loads cleanly even when global MarketSyncData was nil before LoadAddOn
+  MarketSyncData = nil
+  MarketSyncDataDB = nil
+  MarketSync.ResetDataPackCache()
+  local loadedNow = false
+  C_AddOns.IsAddOnLoaded = function(name) return name == "MarketSyncData_Forever_pvp_Horde" and loadedNow end
+  C_AddOns.GetAddOnInfo = function(name)
+    if name == "MarketSyncData_Forever_pvp_Horde" then return name, name, "", true, "DEMAND_LOADED" end
+  end
+  C_AddOns.LoadAddOn = function(name)
+    assert(type(_G.MarketSyncData) == "table", "LoadMatchingPackAddon must pre-create MarketSyncData table before LoadAddOn")
+    _G.MarketSyncData.generatedAt = 1797500551
+    _G.MarketSyncData.flavor = MarketSync.GetClientFlavor and MarketSync.GetClientFlavor() or "forever"
+    _G.MarketSyncDataDB = { ["pvp@Horde"] = { ["9001"] = { m = 12345, t = 1797498349 } } }
+    loadedNow = true
+    return true
+  end
+  local count, err = MarketSync.ImportDataPackRows()
+  assert(err == nil and count == 1, "standalone pack must load and import 1 item, got count=" .. tostring(count) .. " err=" .. tostring(err))
+  assert(db.PersonalData["9001"] and db.PersonalData["9001"].m == 12345 and db.PersonalData["9001"].source == "Data Pack")
+
+  MarketSync.GetDataPackMarketContext = savedContext
+  C_AddOns = savedAddOns
+  StaticPopup_Show = savedShow
+`);
+
 console.log(`All ${passed} price tooltip hook tests passed.`);

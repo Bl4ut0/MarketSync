@@ -1107,6 +1107,9 @@ local function RegisterAuctionatorHooks()
         elseif (tonumber(changedCount) or 0) > 0 and MarketSync.InvalidateIndexCache then
             MarketSync.InvalidateIndexCache()
         end
+        if MarketSync.RefreshCraftingInfoUI then
+            MarketSync.RefreshCraftingInfoUI()
+        end
         return true, count, todayCount, changedCount
     end
 
@@ -1227,6 +1230,8 @@ local function RegisterAuctionatorHooks()
             end
             local realmDB = MarketSync.GetRealmDB()
             local now, today = scanTime, MarketSync.GetCurrentScanDay()
+            MarketSync._lastAuctionatorDBUpdate = now
+            if MarketSyncDB then MarketSyncDB.LastAuctionatorScanTime = now end
             MarketSync.RecordPersonalScan(realmDB, now)
             realmDB.SwarmTSF = now
             realmDB.CachedScanStats = nil
@@ -1315,6 +1320,9 @@ local function RegisterAuctionatorHooks()
         local ok, err = pcall(hooksecurefunc, Auctionator.Database, "SetPrice", function(_, dbKey)
             if not (MarketSyncDB and MarketSyncDB.UseAuctionatorScanner == true) then return end
             if dbKey == nil then return end
+            local now = time()
+            MarketSync._lastAuctionatorDBUpdate = now
+            if MarketSyncDB then MarketSyncDB.LastAuctionatorScanTime = now end
             MarketSync._ahScanActivity = (MarketSync._ahScanActivity or 0) + 1
             if fullScanState.active then
                 if fullScanState.keys then fullScanState.keys[dbKey] = true end
@@ -1329,7 +1337,15 @@ local function RegisterAuctionatorHooks()
 
     local api = Auctionator.API and Auctionator.API.v1
     if not auctionatorDBUpdateRegistered and api and type(api.RegisterForDBUpdate) == "function" then
-        local ok = pcall(api.RegisterForDBUpdate, ADDON_NAME, ScheduleDBSnapshot)
+        local ok = pcall(api.RegisterForDBUpdate, ADDON_NAME, function()
+            if MarketSyncDB and MarketSyncDB.UseAuctionatorScanner == true then
+                local now = time()
+                MarketSync._lastAuctionatorDBUpdate = now
+                MarketSyncDB.LastAuctionatorScanTime = now
+                if MarketSync.RefreshCraftingInfoUI then MarketSync.RefreshCraftingInfoUI() end
+            end
+            ScheduleDBSnapshot()
+        end)
         auctionatorDBUpdateRegistered = ok == true
     end
 

@@ -183,4 +183,58 @@ test('Analytics history source is one clickable dropdown above the banner', `
   assert(tostring(dropdown:GetText()):find("Local + Sync", 1, true))
 `);
 
+test('Analytics banner disables word-wrap on title/subtitle and shows full item tooltip on hover', `
+  local host = CreateFrame("Frame", "TestAnalyticsWrapHost", UIParent)
+  local wrappedCalls = {}
+  local origCreateFrame = CreateFrame
+  CreateFrame = function(...)
+    local f = origCreateFrame(...)
+    local origCFS = f.CreateFontString
+    if origCFS then
+      f.CreateFontString = function(self, ...)
+        local fs = origCFS(self, ...)
+        fs.SetWordWrap = function(s, v) s._wordWrap = v end
+        fs.SetMaxLines = function(s, n) s._maxLines = n end
+        return fs
+      end
+    end
+    return f
+  end
+  local panel = MarketSync.CreateAnalyticsPanel(host)
+  CreateFrame = origCreateFrame
+
+  assert(panel.name._wordWrap == false and panel.name._maxLines == 1, "Analytics item title must stay single-line without wrapping")
+  assert(panel.subtitle._wordWrap == false and panel.subtitle._maxLines == 1, "Analytics item subtitle must stay single-line without wrapping")
+  assert(panel.titleHitbox and panel.titleHitbox:GetScript("OnEnter"), "Analytics banner must have a hover hitbox for full item details")
+
+  local lastHyperlink, lastText, lastLines, shown = nil, nil, {}, false
+  local savedTT = GameTooltip
+  GameTooltip = {
+    SetOwner = function() end,
+    SetHyperlink = function(_, link) lastHyperlink = link end,
+    SetText = function(_, txt) lastText = txt end,
+    AddLine = function(_, line) lastLines[#lastLines + 1] = line end,
+    Show = function() shown = true end,
+    Hide = function() shown = false end,
+  }
+
+  panel.currentItem = {
+    itemID = 10002,
+    name = "Red Mageweave Pants",
+    quality = 2,
+    link = "|cff1eff00|Hitem:10002|h[Red Mageweave Pants]|h|r",
+  }
+  panel.fullSubtitle = "Item ID: 10002 | Armor (Cloth)"
+  panel.titleHitbox:GetScript("OnEnter")(panel.titleHitbox)
+  assert(shown and lastHyperlink == panel.currentItem.link, "Hovering title hitbox must show full item hyperlink tooltip")
+
+  -- Fallback when no hyperlink is available shows full name and subtitle
+  lastHyperlink, lastText, lastLines, shown = nil, nil, {}, false
+  panel.currentItem.link = nil
+  panel.titleHitbox:GetScript("OnEnter")(panel.titleHitbox)
+  assert(shown and tostring(lastText):find("Red Mageweave Pants", 1, true), "Fallback tooltip must show full untruncated item name")
+  assert(lastLines[1] == "Item ID: 10002 | Armor (Cloth)", "Fallback tooltip must include full subtitle")
+  GameTooltip = savedTT
+`);
+
 console.log(`All ${passed} history kept and view online tests passed.`);

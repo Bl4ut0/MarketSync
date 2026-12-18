@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.8-rc5] - 2026-12-17
+
+### Fixed
+- **Auctionator Integration & Craft/Tooltip Parity**: Updated `AuctionatorProvider` to compare recency properly between Auctionator's live database and MarketSync's saved `PersonalData`/`GuildData` records (persisting `LastAuctionatorScanTime` so fresh Auctionator scans always beat older guild/personal rows while strictly newer guild syncs still win), aligned `SCAN_DAY_0` (`1577836800`) and epoch-safe age calculation, normalized `"i:<id>"` keys and cleared stale `"Data Pack"` tags in `SnapshotPersonalScan`, and refreshed Professions Crafting UI immediately when Auctionator updates prices.
+- **Data Pack Loading & Error Reporting**: Pre-initializes `MarketSyncData` before `LoadAddOn()` for standalone market packs and displays clear load-failure dialogs (`DISABLED`, `DEP_MISSING`, `INCOMPATIBLE`) while resetting `DataPackPromptedTime` for retry instead of silently reporting `"Imported 0 prices"`.
+- **Analytics Banner Single-Line Header & Hover Tooltip**: Disabled word-wrap (`SetWordWrap(false)`, `SetMaxLines(1)`) on the Analytics item title and subtitle so long item names condense cleanly instead of overlapping `Historical Price Trend`, and added a hover hitbox over the icon/title/subtitle that shows the full item hyperlink tooltip.
+- **Recipe-List `[N]` Craftable Quantity Overlap**: Extended right-edge Gold/ROI overlap detection to inspect child frames and reserve badge width directly from Blizzard's live `numAvailable` count (`[10]`, `[11]`, etc.), keeping recipe names and craftable counts overlap-free.
+
 ## [0.9.8-rc4] - 2026-12-17
 
 ### Added

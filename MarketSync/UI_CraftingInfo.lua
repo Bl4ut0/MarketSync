@@ -1199,22 +1199,24 @@ local function GetFontStringWidth(fs)
     return w
 end
 
-local function GetRowExtraRightContentWidth(row, label, profitText)
+local function GetRowExtraRightContentWidth(row, label, profitText, numAvailable)
     local extraW = 0
     local seen = {}
     local skillUps = GetRowSkillUps(row)
+    local arrowBtn = row._msArrowBtn
 
     local function CheckRegion(reg)
-        if not reg or seen[reg] or reg == label or reg == profitText then return end
+        if not reg or seen[reg] or reg == label or reg == profitText or reg == arrowBtn or reg == skillUps then return end
         seen[reg] = true
         if type(reg) ~= "table" and type(reg) ~= "userdata" then return end
         if reg.IsShown and not reg:IsShown() then return end
+        if skillUps and DependsOnRegion(reg, skillUps) then return end
+        if arrowBtn and DependsOnRegion(reg, arrowBtn) then return end
         local isFontString = (reg.GetObjectType and reg:GetObjectType() == "FontString")
             or (reg.GetText and (reg.GetUnboundedStringWidth or reg.GetStringWidth))
         if not isFontString then return end
         local txt = reg.GetText and reg:GetText()
         if not txt or txt == "" then return end
-        if skillUps and DependsOnRegion(reg, skillUps) then return end
         local w = GetFontStringWidth(reg)
         if w > 0 then
             extraW = extraW + w + 6
@@ -1234,10 +1236,39 @@ local function GetRowExtraRightContentWidth(row, label, profitText)
             CheckRegion(reg)
         end
     end
+    if row.GetChildren then
+        local children = { row:GetChildren() }
+        for _, child in ipairs(children) do
+            if child and child ~= arrowBtn and child ~= skillUps
+                and (not child.IsShown or child:IsShown()) then
+                CheckRegion(child)
+                if child.GetRegions then
+                    local childRegs = { child:GetRegions() }
+                    for _, reg in ipairs(childRegs) do
+                        CheckRegion(reg)
+                    end
+                end
+            end
+        end
+    end
+
+    -- Fallback width floor from Blizzard's live craftable count (e.g. " [11]"),
+    -- so overlap is prevented even if the count badge lives in a custom widget or
+    -- hasn't finished its first layout pass yet.
+    local avail = tonumber(numAvailable) or 0
+    local labelTxt = label and label.GetText and label:GetText() or ""
+    if avail > 0 and not tostring(labelTxt):find("%[%d+%]") then
+        local badgeText = "[" .. tostring(math.floor(avail)) .. "]"
+        local minBadgeW = (#badgeText * 7) + 12
+        if extraW < minBadgeW then
+            extraW = minBadgeW
+        end
+    end
+
     return extraW
 end
 
-local function CanFitRowProfitText(row, profitText)
+local function CanFitRowProfitText(row, profitText, numAvailable)
     local label = GetRowLabel(row)
     if not row or not label or not profitText then return true end
 
@@ -1284,7 +1315,7 @@ local function CanFitRowProfitText(row, profitText)
     end
     local labelLeftRel = math.max(geomLeftRel, anchorLeftX)
 
-    local extraRightW = GetRowExtraRightContentWidth(row, label, profitText)
+    local extraRightW = GetRowExtraRightContentWidth(row, label, profitText, numAvailable)
     local contentRightRel = labelLeftRel + labelWidth + extraRightW
     local profitLeftRel = rowWidth - 6 - profitWidth
     return (contentRightRel + 8) <= profitLeftRel
@@ -1360,7 +1391,7 @@ local CHEVRON_LAYOUTS = {
     [3] = { sizeW = 9, sizeH = 5.5, offsets = { 4, 0, -4 } },
 }
 
-local function ApplyRecipeRowIndicators(row, recipe, profitData, showArrows, showGold, showROI)
+local function ApplyRecipeRowIndicators(row, recipe, profitData, showArrows, showGold, showROI, numAvailable)
     if not row then return end
     if not (showArrows or showGold or showROI) then
         ClearRowIndicators(row)
@@ -1435,7 +1466,7 @@ local function ApplyRecipeRowIndicators(row, recipe, profitData, showArrows, sho
         local textStr = FormatCompactRowProfit(profitData, showGold, showROI)
         if textStr and textStr ~= "" then
             profitText:SetText(textStr)
-            if CanFitRowProfitText(row, profitText) then
+            if CanFitRowProfitText(row, profitText, numAvailable) then
                 profitText:Show()
             else
                 profitText:SetText("")
@@ -2013,7 +2044,7 @@ local function InitClassicTradeSkillHook()
                     ClearRowIndicators(row)
                 else
                     local skillIndex = i + offset
-                    local skillName, skillType = GetTradeSkillInfo and GetTradeSkillInfo(skillIndex)
+                    local skillName, skillType, numAvailable = GetTradeSkillInfo and GetTradeSkillInfo(skillIndex)
                     if not skillName or skillType == "header" or skillType == "subheader" then
                         ClearRowIndicators(row)
                     else
@@ -2021,7 +2052,7 @@ local function InitClassicTradeSkillHook()
                         local recipe, profitData = GetCachedRecipeProfit(cacheKey, function()
                             return BuildClassicRecipeFromIndex(skillIndex, skillName)
                         end)
-                        ApplyRecipeRowIndicators(row, recipe, profitData, showArrows, showGold, showROI)
+                        ApplyRecipeRowIndicators(row, recipe, profitData, showArrows, showGold, showROI, numAvailable)
                     end
                 end
             end
@@ -2288,10 +2319,17 @@ local function InitModernProfessionsHook()
                 return
             end
             local recipeID = recipeInfo.recipeID
+            local numAvailable = recipeInfo.numAvailable
+            if numAvailable == nil and C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo then
+                local okInfo, liveInfo = pcall(C_TradeSkillUI.GetRecipeInfo, recipeID)
+                if okInfo and type(liveInfo) == "table" then
+                    numAvailable = liveInfo.numAvailable
+                end
+            end
             local recipe, profitData = GetCachedRecipeProfit("modern:" .. tostring(recipeID), function()
                 return BuildModernRecipeFromID(recipeID, recipeInfo)
             end)
-            ApplyRecipeRowIndicators(row, recipe, profitData, showArrows, showGold, showROI)
+            ApplyRecipeRowIndicators(row, recipe, profitData, showArrows, showGold, showROI, numAvailable)
         end)
     end
 

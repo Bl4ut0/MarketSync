@@ -1691,8 +1691,14 @@ function MarketSync.SnapshotPersonalScan(options)
         local data = exactKeys and liveStore[dbKey] or sourceValue
         if type(data) == "table" then
             local hasValidID = false
-            if type(dbKey) == "number" or type(dbKey) == "string" then
+            local targetKey = dbKey
+            if type(dbKey) == "number" then
                 hasValidID = true
+                targetKey = tostring(dbKey)
+            elseif type(dbKey) == "string" then
+                hasValidID = true
+                local bareID = dbKey:match("^i:(%d+)$")
+                if bareID then targetKey = bareID end
             end
             
             local priceVal = tonumber(data.m) or (data.latest and data.latest.complete and tonumber(data.latest.minUnitPrice)) or 0
@@ -1705,30 +1711,43 @@ function MarketSync.SnapshotPersonalScan(options)
                     end
                 end
                 
-                if not pData[dbKey] then pData[dbKey] = { m = 0, d = 0, h = {} } end
-                local entry = pData[dbKey]
+                if not pData[targetKey] then pData[targetKey] = { m = 0, d = 0, h = {} } end
+                local entry = pData[targetKey]
                 if not entry.h then entry.h = {} end
                 local previousObservedPrice = tonumber(entry.m) or 0
                 local observedPrice = priceVal
                 local observedPriceChanged = previousObservedPrice ~= observedPrice
 
+                local isSameDay = (lastSeenDay == today) or exactKeys
+                if not isSameDay and lastSeenDay > 0 and MarketSync.ScanDayToTimestamp then
+                    local tsA = MarketSync.ScanDayToTimestamp(lastSeenDay)
+                    local tsB = MarketSync.ScanDayToTimestamp(today)
+                    if tsA and tsB and math.floor(tsA / 86400) == math.floor(tsB / 86400) then
+                        isSameDay = true
+                    end
+                end
+
                 entry.m = observedPrice
-                entry.d = lastSeenDay > 0 and lastSeenDay or today
+                entry.d = isSameDay and today or (lastSeenDay > 0 and lastSeenDay or today)
+                entry.source = nil -- Real scans replace any previous Data Pack tag
                 if exactKeys or data.latest then entry.observedAt = (data.latest and data.latest.seenAt) or time() end
                 
                 -- Only write Timeseries buckets for data seen today
-                if lastSeenDay == today then
+                if isSameDay then
                     local qty = 0
-                    if data.a and data.a[todayStr] then qty = tonumber(data.a[todayStr]) or 0 end
+                    if data.a then
+                        local qRaw = data.a[todayStr] or (lastSeenDay > 0 and data.a[tostring(lastSeenDay)])
+                        if qRaw then qty = tonumber(qRaw) or 0 end
+                    end
                     entry.available = qty > 0 and qty or nil
                     if observationScanID and MarketSync.ObservationAPI then
-                        local itemID, itemSuffix = MarketSync.ParseItemIDFromDBKey(tostring(dbKey))
+                        local itemID, itemSuffix = MarketSync.ParseItemIDFromDBKey(tostring(targetKey))
                         local seenAt = data.latest and tonumber(data.latest.seenAt) or nil
                         local scanTime = (type(options) == "table" and options.scanTime) or (MarketSync.GetServerTime and MarketSync.GetServerTime() or time())
                         MarketSync.ObservationAPI.v1.Emit({ event = "observation",
                             scanId = observationScanID, source = "local", scope = "main",
                             scanTime = scanTime,
-                            key = tostring(dbKey), itemID = itemID, itemSuffix = itemSuffix,
+                            key = tostring(targetKey), itemID = itemID, itemSuffix = itemSuffix,
                             unitPrice = observedPrice, quantity = qty > 0 and qty or nil,
                             observedAt = seenAt, observedTime = seenAt or scanTime, timePrecision = seenAt and "exact" or "unknown" })
                     end
@@ -1745,7 +1764,7 @@ function MarketSync.SnapshotPersonalScan(options)
                     if observedPriceChanged and evaluateChanges then
                         local evaluator = changeCallback or MarketSync.EvaluateNotificationsForRecord
                         if evaluator then
-                            local ok, err = pcall(evaluator, dbKey, observedPrice, "main", "Personal")
+                            local ok, err = pcall(evaluator, targetKey, observedPrice, "main", "Personal")
                             if not ok then Debug("Personal scan notification evaluation failed: " .. tostring(err)) end
                         end
                     end
@@ -1767,7 +1786,7 @@ function MarketSync.SnapshotPersonalScan(options)
                     todayCount = todayCount + 1
                 end
                 count = count + 1
-                MarketSync.MergePersonalIntoGuild(dbKey)
+                MarketSync.MergePersonalIntoGuild(targetKey)
             else
                 skipped = skipped + 1
             end

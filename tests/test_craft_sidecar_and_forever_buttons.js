@@ -1108,7 +1108,7 @@ test('Recipe list hides right-edge Gold/ROI text whenever spell name or craft qu
       return fs
     end
 
-    local function makeMeasuredRow(recipeID, name, labelWidth, countText, countWidth)
+    local function makeMeasuredRow(recipeID, name, labelWidth, countText, countWidth, numAvail)
       local r = CreateFrame("Button", nil, UIParent)
       r:SetWidth(250)
       r.Label = attachMetrics(r:CreateFontString(), labelWidth)
@@ -1133,15 +1133,16 @@ test('Recipe list hides right-edge Gold/ROI text whenever spell name or craft qu
         return attachMetrics(origCFS(self, ...), nil)
       end
       r.GetElementData = function()
-        return { GetData = function() return { recipeInfo = { recipeID = recipeID, name = name, productID = 5000 + recipeID } } end }
+        return { GetData = function() return { recipeInfo = { recipeID = recipeID, name = name, productID = 5000 + recipeID, numAvailable = numAvail } } end }
       end
       return r
     end
 
-    rowShort = makeMeasuredRow(201, "Bronze Tube", 70, nil, nil)
-    rowLong = makeMeasuredRow(202, "Handful of Copper Bolts", 150, nil, nil)
-    rowWithCount = makeMeasuredRow(203, "Coarse Blasting Powder", 120, "[10]", 24)
-    measuredRows = { rowShort, rowLong, rowWithCount }
+    rowShort = makeMeasuredRow(201, "Bronze Tube", 70, nil, nil, 0)
+    rowLong = makeMeasuredRow(202, "Handful of Copper Bolts", 150, nil, nil, 0)
+    rowWithCount = makeMeasuredRow(203, "Coarse Blasting Powder", 120, "[10]", 24, 10)
+    rowNumAvailOnly = makeMeasuredRow(204, "Rough Blasting Powder", 118, nil, nil, 11)
+    measuredRows = { rowShort, rowLong, rowWithCount, rowNumAvailOnly }
 
     ProfessionsFrame = CreateFrame("Frame", "ProfessionsFrame")
     ProfessionsFrame.CraftingPage = CreateFrame("Frame", nil, ProfessionsFrame)
@@ -1200,6 +1201,11 @@ test('Recipe list hides right-edge Gold/ROI text whenever spell name or craft qu
     assert(rowWithCount._msArrowBtn:IsShown(), "Row with [10] must keep its left profit arrow")
     assert(rowWithCount.Label.cleared == 0 and rowWithCount.Label.widthCalls == 0,
       "Hiding overlapping Gold/ROI text on [10] row must never collapse recipe Label")
+
+    -- Row with numAvailable=11 but no row.Count property (e.g. nested/custom Forever count badge) must still hide overlapping Gold + ROI
+    assert(not rowNumAvailOnly._msProfitText:IsShown(),
+      "Row with recipeInfo.numAvailable=11 must reserve badge width and hide overlapping Gold + ROI")
+    assert(rowNumAvailOnly._msArrowBtn:IsShown(), "Row with numAvailable=11 must keep its left profit arrow")
 
     -- Switch to narrower ROI-only (+65%, 24px wide): now Coarse Blasting Powder [10] fits cleanly!
     MarketSyncDB.ShowRecipeListGold = false

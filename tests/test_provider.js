@@ -325,4 +325,49 @@ test('Auctionator integration reads cumulative prices without rewriting its scan
   `);
 });
 
+test('Fresh Auctionator scan beats older GuildData in both GetAuctionPrice and tooltip GetItemPriceAndScanInfo', () => {
+  const L = createLuaState(`
+    local auctPrices = { [10560] = 3566, [4338] = 334, [10505] = 565 } -- Unstable Trigger, Mageweave Cloth, Solid Blasting Powder
+    Auctionator = { Database = { db = {} }, API = { v1 = {
+      GetAuctionPriceByItemID = function(_, id) return auctPrices[id] end,
+      GetAuctionAgeByItemID = function(_, id) return auctPrices[id] and 0 or nil end,
+    }}}
+  `);
+  execLua(L, `
+    MarketSync.InitializeDB()
+    MarketSyncDB.UseAuctionatorScanner = true
+    MarketSync.Provider.Select("auctionator")
+    local db = MarketSync.GetRealmDB()
+
+    -- Stale guild sync from 13 minutes ago (Pockus Maximus)
+    db.GuildData["10560"] = { m = 5568, observedAt = time() - 780, source = "Pockus Maximus" }
+    db.GuildData["4338"]  = { m = 365,  observedAt = time() - 780, source = "Pockus Maximus" }
+
+    -- User ran a fresh Auctionator scan 60 seconds ago
+    MarketSync._lastAuctionatorDBUpdate = time() - 60
+    assert(MarketSync.GetAuctionPrice(10560) == 3566,
+      "Craft lookup must use fresher Auctionator scan (3566), got " .. tostring(MarketSync.GetAuctionPrice(10560)))
+    assert(MarketSync.GetAuctionPrice(4338) == 334,
+      "Craft lookup must use fresher Auctionator scan (334), got " .. tostring(MarketSync.GetAuctionPrice(4338)))
+
+    local ttTrig = MarketSync.GetItemPriceAndScanInfo(10560)
+    assert(ttTrig and ttTrig.price == 3566 and ttTrig.source == "Auctionator",
+      "Tooltip must match Auctionator price (3566) and source, got " .. tostring(ttTrig and ttTrig.price) .. " / " .. tostring(ttTrig and ttTrig.source))
+    local ttCloth = MarketSync.GetItemPriceAndScanInfo(4338)
+    assert(ttCloth and ttCloth.price == 334 and ttCloth.source == "Auctionator",
+      "Tooltip must match Auctionator price (334) and source")
+
+    -- A strictly newer guild sync arriving AFTER the Auctionator scan still wins
+    db.GuildData["10560"].m = 3200
+    db.GuildData["10560"].observedAt = time() - 10
+    assert(MarketSync.GetAuctionPrice(10560) == 3200, "Strictly newer guild sync after Auctionator scan must win")
+    local ttNewer = MarketSync.GetItemPriceAndScanInfo(10560)
+    assert(ttNewer and ttNewer.price == 3200, "Tooltip must reflect strictly newer guild sync")
+
+    -- Auctionator bucket fallback matches SCAN_DAY_0 (1577836800) when Auctionator.Constants is absent
+    assert(MarketSync.Provider.GetCurrentBucket() == math.floor((time() - 1577836800) / 1800),
+      "AuctionatorProvider bucket fallback must use 1577836800 SCAN_DAY_0")
+  `);
+});
+
 console.log(`\nAll ${passed} provider decoupling tests passed successfully!`);

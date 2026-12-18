@@ -2470,21 +2470,21 @@ function MarketSync.GetDataPackMarketContext(opts)
 end
 
 local function IsAddonEnabledAndLoadable(name)
-    if type(name) ~= "string" or name == "" then return false, false end
+    if type(name) ~= "string" or name == "" then return false, false, "MISSING" end
     local api = C_AddOns or {}
     local isLoadedFn = api.IsAddOnLoaded or IsAddOnLoaded
     if type(isLoadedFn) == "function" then
         local ok, loaded = pcall(isLoadedFn, name)
-        if ok and loaded then return true, true end
+        if ok and loaded then return true, true, nil end
     end
     local getInfoFn = api.GetAddOnInfo or GetAddOnInfo
     if type(getInfoFn) == "function" then
         local ok, infoName, _, _, loadable, reason = pcall(getInfoFn, name)
         if not ok or not infoName then
-            return false, false
+            return false, false, "MISSING"
         end
         if loadable == false and reason ~= "DEMAND_LOADED" and reason ~= nil then
-            return false, false
+            return false, false, tostring(reason)
         end
     end
     local getEnableFn = api.GetAddOnEnableState or GetAddOnEnableState
@@ -2492,27 +2492,34 @@ local function IsAddonEnabledAndLoadable(name)
         local player = UnitName and UnitName("player") or nil
         local ok, state = pcall(getEnableFn, name, player)
         if ok and tonumber(state) == 0 then
-            return false, false
+            return false, false, "DISABLED"
         end
     end
-    return true, false
+    return true, false, nil
 end
 
 local function LoadMatchingPackAddon(name)
-    local canLoad, alreadyLoaded = IsAddonEnabledAndLoadable(name)
-    if alreadyLoaded then return true end
-    if not canLoad then return false end
+    local canLoad, alreadyLoaded, blockReason = IsAddonEnabledAndLoadable(name)
+    if alreadyLoaded then return true, nil end
+    if not canLoad then return false, blockReason end
     local api = C_AddOns or {}
     local loadFn = api.LoadAddOn or LoadAddOn
-    if type(loadFn) ~= "function" then return false end
-    local ok, loaded = pcall(loadFn, name)
-    if not ok then return false end
+    if type(loadFn) ~= "function" then return false, "LOAD_UNAVAILABLE" end
+    -- Standalone data packs may assign fields on MarketSyncData without a separate
+    -- core loader addon installed; ensure the global table exists before LoadAddOn.
+    if type(_G.MarketSyncData) ~= "table" then _G.MarketSyncData = {} end
+    local ok, loaded, loadReason = pcall(loadFn, name)
+    if not ok then return false, "LOAD_ERROR" end
     local isLoadedFn = api.IsAddOnLoaded or IsAddOnLoaded
     if type(isLoadedFn) == "function" then
         local okChk, nowLoaded = pcall(isLoadedFn, name)
-        if okChk then return nowLoaded == true end
+        if okChk then
+            if nowLoaded == true then return true, nil end
+            return false, (type(loadReason) == "string" and loadReason ~= "" and loadReason) or "LOAD_FAILED"
+        end
     end
-    return loaded ~= false
+    if loaded ~= false then return true, nil end
+    return false, (type(loadReason) == "string" and loadReason ~= "" and loadReason) or "LOAD_FAILED"
 end
 
 function MarketSync.EnsureCurrentDataPack(opts)
@@ -2554,11 +2561,16 @@ function MarketSync.EnsureCurrentDataPack(opts)
         end
     end
 
+    local lastBlockReason, lastBlockAddon = nil, nil
     for _, addonName in ipairs(candidates) do
-        if LoadMatchingPackAddon(addonName) then
+        local didLoad, loadErr = LoadMatchingPackAddon(addonName)
+        if didLoad then
             loadedAddon = addonName
             packCore = _G.MarketSyncData
             break
+        elseif loadErr and loadErr ~= "MISSING" and not lastBlockReason then
+            lastBlockReason = loadErr
+            lastBlockAddon = addonName
         end
     end
 
@@ -2600,7 +2612,7 @@ function MarketSync.EnsureCurrentDataPack(opts)
         end
     end
 
-    return nil, ctx.marketLabel, loadedAddon, "not_available"
+    return nil, ctx.marketLabel, (loadedAddon or lastBlockAddon), (lastBlockReason or "not_available")
 end
 
 -- Data Pack price for one item in this character's market, read straight from
@@ -2610,8 +2622,10 @@ end
 -- pass them on as scans. The first call loads this character's matching
 -- market/region pack; later calls reuse it.
 local dataPackMarketKey, dataPackPrices, dataPackNextTry = nil, nil, 0
+local dataPackLastError, dataPackLastAddon = nil, nil
 function MarketSync.ResetDataPackCache()
     dataPackMarketKey, dataPackPrices, dataPackNextTry = nil, nil, 0
+    dataPackLastError, dataPackLastAddon = nil, nil
 end
 
 -- True once a Data Pack has been loaded for this market (for example by
@@ -2634,9 +2648,13 @@ end
 -- in tooltips and never enter guild data or sync (see MergePersonalIntoGuild).
 -- Real scans replace a tagged row. Returns the number of rows written.
 function MarketSync.ImportDataPackRows()
-    if not MarketSync.LoadDataPackNow() then return 0 end
+    if not MarketSync.LoadDataPackNow() then
+        return 0, dataPackLastError or "not_available", dataPackLastAddon
+    end
     local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
-    if not realmDB or type(dataPackPrices) ~= "table" then return 0 end
+    if not realmDB or type(dataPackPrices) ~= "table" then
+        return 0, "not_available", dataPackLastAddon
+    end
     realmDB.PersonalData = realmDB.PersonalData or {}
     local importDays = select(4, MarketSync.GetRetentionDays())
     importDays = tonumber(importDays) or 0
@@ -2736,7 +2754,32 @@ function MarketSync.CheckDataPackOnStartup()
         button1 = OKAY or "OK",
         button2 = CANCEL or "Cancel",
         OnAccept = function()
-            local count = MarketSync.ImportDataPackRows and MarketSync.ImportDataPackRows() or 0
+            local count, loadErr, packName = 0, nil, nil
+            if MarketSync.ImportDataPackRows then
+                count, loadErr, packName = MarketSync.ImportDataPackRows()
+                count = count or 0
+            end
+            if loadErr then
+                if MarketSyncDB then MarketSyncDB.DataPackPromptedTime = nil end
+                local reasonMsg = tostring(loadErr)
+                if loadErr == "DISABLED" then
+                    reasonMsg = "the pack is disabled in your AddOns list"
+                elseif loadErr == "DEP_MISSING" then
+                    reasonMsg = "a required dependency is missing — update the Data Pack from CurseForge"
+                elseif loadErr == "INCOMPATIBLE" then
+                    reasonMsg = "the pack is marked out of date for this WoW version"
+                end
+                StaticPopupDialogs["MARKETSYNC_DATAPACK_LOAD_FAILED"] = {
+                    text = "Could not load %s (%s). Enable or update the Data Pack, then /reload to try again.",
+                    button1 = OKAY or "OK",
+                    timeout = 0,
+                    whileDead = true,
+                    hideOnEscape = true,
+                    preferredIndex = 3,
+                }
+                StaticPopup_Show("MARKETSYNC_DATAPACK_LOAD_FAILED", packName or "the MarketSync Data Pack", reasonMsg)
+                return
+            end
             StaticPopupDialogs["MARKETSYNC_DATAPACK_UNLOAD"] = {
                 text = "Imported %d prices from the Data Pack. Type /reload to unload the pack and free its memory.",
                 button1 = OKAY or "OK",
@@ -2785,8 +2828,14 @@ function MarketSync.GetDataPackPrice(key)
         local now = (GetTime and GetTime()) or time()
         if now < dataPackNextTry then return nil end
         dataPackNextTry = now + 60
-        local prices = MarketSync.EnsureCurrentDataPack()
-        if type(prices) == "table" then dataPackPrices = prices end
+        local prices, _, loadedAddon, loadErr = MarketSync.EnsureCurrentDataPack()
+        dataPackLastAddon = loadedAddon
+        if type(prices) == "table" then
+            dataPackPrices = prices
+            dataPackLastError = nil
+        else
+            dataPackLastError = loadErr or "not_available"
+        end
     end
     local rec = dataPackPrices and key ~= nil and dataPackPrices[tostring(key)]
     local price = type(rec) == "table" and tonumber(rec.m)
@@ -2842,36 +2891,44 @@ function MarketSync.GetItemPriceAndScanInfo(keyOrLink, opts)
     end
     if pEntry then
         price = pEntry.m
-        local entryDay = tonumber(pEntry.d) or currentDay
-        ageDays = math.max(0, currentDay - entryDay)
         local fromWeb = MarketSync.IsWebAuctionRecord(pEntry)
         scanTime = EntryTime(pEntry)
-        if scanTime then ageDays = math.max(0, time() - scanTime) / 86400 end
+        if scanTime then
+            ageDays = math.max(0, time() - scanTime) / 86400
+        else
+            local entryDay = tonumber(pEntry.d) or currentDay
+            ageDays = math.max(0, currentDay - entryDay)
+        end
         source = fromWeb and "Web" or pEntry.source or (pEntry == guildEntry and "Guild Data" or "Personal Scan")
     end
 
-    -- 2. Live guild sync (Provider) takes over only when it was seen more recently.
+    -- 2. Active provider (live guild sync or Auctionator live DB) takes over when fresher.
     if MarketSync.Provider and MarketSync.Provider.GetPrice then
         local lookupKey = suffixKey or (keyOrLink and tostring(keyOrLink):match("item:%d+") and keyOrLink) or itemKey
         local provPrice = MarketSync.Provider.GetPrice(lookupKey)
         if provPrice and provPrice > 0 then
             local snap = MarketSync.Provider.GetSnapshot and MarketSync.Provider.GetSnapshot(lookupKey)
             local snapTime = snap and tonumber(snap.seenAt) or nil
-            if not price or (snapTime and (not scanTime or snapTime > scanTime)) then
+            local snapIsAuctionator = snap and snap.source == "Auctionator"
+            local providerWins = (not price)
+                or (snapTime and (not scanTime or snapTime > scanTime))
+                or (snapIsAuctionator and MarketSync.Provider.GetActiveName
+                    and MarketSync.Provider.GetActiveName() == "auctionator")
+            if providerWins then
                 price = provPrice
                 local provAge = MarketSync.Provider.GetPriceAge and MarketSync.Provider.GetPriceAge(lookupKey)
                 if provAge ~= nil then
                     ageDays = math.max(0, math.floor(provAge))
                 end
                 scanTime = snapTime or scanTime
-                source = "Guild Sync"
+                source = snapIsAuctionator and "Auctionator" or "Guild Sync"
             end
         end
     end
 
     -- Check ItemMetadata for more accurate guild contributor and timestamp
     local meta = realmDB.ItemMetadata and realmDB.ItemMetadata[priceKey]
-    if meta and not (pEntry and (pEntry.source or MarketSync.IsWebAuctionRecord(pEntry))) then
+    if meta and source ~= "Auctionator" and not (pEntry and (pEntry.source or MarketSync.IsWebAuctionRecord(pEntry))) then
         local dayStr = tostring(pEntry and pEntry.d or currentDay)
         if meta.days and meta.days[dayStr] then
             source = meta.days[dayStr].source or source or "Guild Sync"

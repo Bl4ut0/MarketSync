@@ -924,20 +924,61 @@ function MarketSync.CreateAnalyticsPanel(parent)
     iconBorder:SetSize(isEmbedded and 68 or 62, isEmbedded and 68 or 62)
     iconBorder:SetPoint("CENTER", icon, "CENTER", 0, 0)
 
+    local bannerRightInset = isEmbedded and -212 or -334
     local itemName = banner:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     itemName:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, -2)
     -- Outside the Auction House the source dropdown shares the banner row with
     -- Favorite and Search in AH, so the name stops further left there.
-    itemName:SetPoint("RIGHT", isEmbedded and -215 or -345, 0)
+    itemName:SetPoint("RIGHT", banner, "RIGHT", bannerRightInset, 0)
     itemName:SetJustifyH("LEFT")
+    if itemName.SetWordWrap then itemName:SetWordWrap(false) end
+    if itemName.SetMaxLines then itemName:SetMaxLines(1) end
     panel.name = itemName
 
     local itemSub = banner:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     itemSub:SetPoint("TOPLEFT", itemName, "BOTTOMLEFT", 0, -4)
-    itemSub:SetPoint("RIGHT", isEmbedded and -215 or -345, 0)
+    itemSub:SetPoint("RIGHT", banner, "RIGHT", bannerRightInset, 0)
     itemSub:SetJustifyH("LEFT")
+    if itemSub.SetWordWrap then itemSub:SetWordWrap(false) end
+    if itemSub.SetMaxLines then itemSub:SetMaxLines(1) end
     itemSub:SetText("Price Analytics & Historiography")
     panel.subtitle = itemSub
+
+    -- Hover target over the icon, condensed title, and subtitle to reveal the
+    -- full item name/tooltip without wrapping onto the chart header below.
+    local titleHitbox = CreateFrame("Frame", nil, banner)
+    titleHitbox:SetPoint("TOPLEFT", icon, "TOPLEFT", 0, 0)
+    titleHitbox:SetPoint("BOTTOMRIGHT", banner, "BOTTOMRIGHT", bannerRightInset, 0)
+    titleHitbox:EnableMouse(true)
+    titleHitbox:SetScript("OnEnter", function(self)
+        local item = panel.currentItem
+        if not item then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        local shownLink = false
+        if item.link and GameTooltip.SetHyperlink then
+            local ok = pcall(GameTooltip.SetHyperlink, GameTooltip, item.link)
+            if ok then shownLink = true end
+        end
+        if not shownLink then
+            local colored = MarketSync.FormatColoredItemName
+                and MarketSync.FormatColoredItemName(item.name or "Unknown Item", item.quality or 1)
+                or (item.name or "Unknown Item")
+            GameTooltip:SetText(colored, 1, 1, 1)
+            if panel.fullSubtitle and panel.fullSubtitle ~= "" then
+                GameTooltip:AddLine(panel.fullSubtitle, 0.85, 0.85, 0.85, true)
+            end
+        end
+        GameTooltip:Show()
+    end)
+    titleHitbox:SetScript("OnLeave", function()
+        if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+    end)
+    titleHitbox:SetScript("OnMouseUp", function(self, button)
+        if button == "RightButton" then
+            ShowAnalyticsItemMenu(self, panel.currentItem, currentMode == "favorites" and selectedListName or nil)
+        end
+    end)
+    panel.titleHitbox = titleHitbox
 
     local searchAHBtn = CreateFrame("Button", nil, banner, "UIPanelButtonTemplate")
     searchAHBtn:SetSize(100, 22)
@@ -1593,6 +1634,7 @@ function MarketSync.CreateAnalyticsPanel(parent)
                 subText = subText .. " | " .. itemType .. " (" .. itemSubType .. ")"
             end
         end
+        self.fullSubtitle = subText
         self.subtitle:SetText(subText)
 
         self.mPrice:SetText(FormatMoney(marketPrice))

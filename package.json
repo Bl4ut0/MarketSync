@@ -1,6 +1,6 @@
 ﻿{
   "name": "marketsync",
-  "version": "0.9.8-rc4",
+  "version": "0.9.8-rc5",
   "description": "MarketSync development and test tooling",
   "private": true,
   "scripts": {
