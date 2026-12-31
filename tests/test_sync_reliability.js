@@ -32,7 +32,7 @@ function env(){
  MarketSync.IsLocalSyncIdentity=function(name) return name=='LocalPlayer' end
  MarketSync.GetLocalSyncIdentity=function() return 'LocalPlayer' end
  MarketSync.CanSync=function() return true end
- function Start() assert(MarketSync.StartDirectedBroadcast('N',0,100,1000,'LocalPlayer','Peer')) end
+ function Start() assert(MarketSync.StartDirectedBroadcast('N',0,100,1000,'LocalPlayer','Peer',2)) end
  function Tick(n,step)
   for _=1,n do clock=clock+(step or .35);tickers[.35]() end
  end
@@ -185,7 +185,7 @@ for(const kind of ['BEGIN','DATA','END']){
  assert(MarketSync.CountRecentItemsBucket(0)==1 and MarketSync.GetTotalGuildItemCount()==1,'your scan is advertised')
  assert(MarketSync.StartDirectedBroadcast('M',0,bucket,1000,'LocalPlayer','Peer'))
  Tick(200)
- assert(#Accepted('BEGIN')==1 and #Accepted('DATA')>=1 and #Accepted('END')==1,'your scan is sent without a guild copy')
+ assert(#Accepted('BEGIN')==1 and (#Accepted('DATA')+#Accepted('D3'))>=1 and #Accepted('END')==1,'your scan is sent without a guild copy')
 
  -- A guild row merged from both: your copied points go, guild members' points stay.
  db.GuildData={

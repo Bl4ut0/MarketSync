@@ -603,9 +603,11 @@ test('Sync Protocol: Wire ceiling <=248 bytes, lossless serialization, and neutr
     end
     assert(mainFaction and neutralFaction, "both advertisement scopes must carry faction identity")
     local sentBoar, sentEagle = false, false
+    local boarP3 = "p" .. MarketSync.ToBase82(4471) .. "." .. MarketSync.ToBase82(12) .. "_"
+    local eagleP3 = "p" .. MarketSync.ToBase82(4471) .. "." .. MarketSync.ToBase82(13) .. "_"
     for _, frame in ipairs(outboundFrames) do
-      if frame:find("sp:4471:12_", 1, true) then sentBoar = true end
-      if frame:find("sp:4471:13_", 1, true) then sentEagle = true end
+      if frame:find("sp:4471:12_", 1, true) or frame:find(boarP3, 1, true) then sentBoar = true end
+      if frame:find("sp:4471:13_", 1, true) or frame:find(eagleP3, 1, true) then sentEagle = true end
     end
     assert(sentBoar and sentEagle,
       "Guild DATA frames must preserve both suffix-specific verified histories")

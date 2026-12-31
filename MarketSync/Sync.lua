@@ -30,7 +30,8 @@ local GetCurrentScanDay = MarketSync.GetCurrentScanDay
 -- closed instead of producing "unknown prefix" noise during a rolling update.
 -- ================================================================
 
-local SYNC_PROTOCOL_REVISION = 2
+local SYNC_PROTOCOL_MIN = 2
+local SYNC_PROTOCOL_REVISION = 3
 local DATA_PREFIX = DATA_PREFIXES and DATA_PREFIXES[1] or PREFIX
 local MAX_WIRE_BYTES = 248
 local MAX_RECORD_BYTES = 185
@@ -50,6 +51,7 @@ local CONTROL_QUEUE_LIMIT, CONTROL_TTL_SECONDS = 64, 30
 local TX_RETRY_LIMIT, TX_RETRY_LIFETIME = 6, 30
 local TX_STALL_TIMEOUT, TX_FAIR_PROBE_INTERVAL = 120, 15
 
+MarketSync.SYNC_PROTOCOL_MIN = SYNC_PROTOCOL_MIN
 MarketSync.SYNC_PROTOCOL_REVISION = SYNC_PROTOCOL_REVISION
 MarketSync.SyncVersionBlocked = MarketSync.SyncVersionBlocked or false
 
@@ -354,13 +356,15 @@ local function NormalizeIdentity(value)
     return FoldCharacterName(raw)
 end
 
-function MarketSync.NoteSyncPeerBaseline(scope, identity, revision)
+function MarketSync.NoteSyncPeerBaseline(scope, identity, revision, protocol)
     local census = peerBaselineCensus[scope]
     local key = NormalizeIdentity(identity)
     local numericRevision = tonumber(revision)
     if not census or key == "" or not numericRevision or numericRevision < 0 then return false end
+    local numericProtocol = tonumber(protocol)
     census[key] = {
         revision = math.floor(numericRevision),
+        protocol = numericProtocol and math.floor(numericProtocol) or nil,
         seenAt = time(),
     }
     return true
@@ -441,11 +445,29 @@ function MarketSync.IsLocalSyncIdentity(identity)
     return false
 end
 
+local function GetNegotiatedProtocol(scope, requestedProtocol)
+    local target = tonumber(requestedProtocol) or SYNC_PROTOCOL_REVISION
+    if target < SYNC_PROTOCOL_MIN then return SYNC_PROTOCOL_MIN end
+    if target > SYNC_PROTOCOL_REVISION then target = SYNC_PROTOCOL_REVISION end
+    local census = peerBaselineCensus[scope]
+    if census then
+        local now = type(time) == "function" and time() or 0
+        for identity, entry in pairs(census) do
+            if type(entry) ~= "table" or (now - (tonumber(entry.seenAt) or 0)) > PEER_BASELINE_TTL_SECONDS then
+                census[identity] = nil
+            elseif entry.protocol and entry.protocol >= SYNC_PROTOCOL_MIN and entry.protocol < target then
+                target = entry.protocol
+            end
+        end
+    end
+    return target
+end
+
 function MarketSync.IsPeerDataCompatible(addonVersion, protocolRevision)
     local protocol = tonumber(protocolRevision) or 0
-    -- Release versions are informational.  Wire compatibility is controlled by
-    -- the independently versioned protocol so patch releases can interoperate.
-    return protocol == SYNC_PROTOCOL_REVISION
+    -- Release versions are informational. Wire compatibility is controlled by
+    -- the independently versioned protocol; Protocol 3 interoperates with 2.
+    return protocol >= SYNC_PROTOCOL_MIN and protocol <= SYNC_PROTOCOL_REVISION
 end
 
 function MarketSync.NotePeerSyncVersion(addonVersion, protocolRevision, senderName)
@@ -880,7 +902,7 @@ local function FinalizePullContention(generation)
             end
             local callOK, started = pcall(MarketSync.StartDirectedBroadcast, winner.scope,
                 winner.sinceRevision, winner.revision, winner.scanTime,
-                winner.sourceIdentity, winner.requesterIdentity)
+                winner.sourceIdentity, winner.requesterIdentity, winner.protocol)
             if not callOK and MarketSync.LogNetworkEvent then
                 MarketSync.LogNetworkEvent("|cffff0000[Sync Error]|r Elected source failed before BEGIN: "
                     .. tostring(started))
@@ -897,7 +919,7 @@ local function FinalizePullContention(generation)
 end
 
 function MarketSync.ObserveGuildPull(scope, sourceIdentity, revision, requesterIdentity,
-                                     sinceRevision, advertisedScanTime)
+                                     sinceRevision, advertisedScanTime, protocol)
     if scope ~= "M" and scope ~= "N" then return false end
     if not sourceIdentity or sourceIdentity == "" then return false end
     if guildLane.phase == "sending" or guildLane.phase == "receiving" then
@@ -915,6 +937,7 @@ function MarketSync.ObserveGuildPull(scope, sourceIdentity, revision, requesterI
         revision = math.max(0, math.floor(tonumber(revision) or 0)),
         scanTime = math.max(0, math.floor(tonumber(advertisedScanTime) or 0)),
         sinceRevision = math.max(0, math.floor(tonumber(sinceRevision) or 0)),
+        protocol = tonumber(protocol) or SYNC_PROTOCOL_MIN,
     }
     local candidateKey = table.concat({ scope, NormalizeIdentity(sourceIdentity),
         NormalizeIdentity(requesterIdentity) }, "|")
@@ -2294,17 +2317,197 @@ local function FreezeTransferSource(scope, realmDB, baseRevision, revision)
     return frozen
 end
 
-local function CreateTransferProducer(sessionId, scope, baseRevision, revision, scanTime, frozenSource)
+local function ParseTransferItemKey(encodedKey)
+    if type(encodedKey) ~= "string" or encodedKey == "" then return nil, nil end
+    local tag = encodedKey:sub(1, 1)
+    local body = encodedKey:sub(2)
+    if tag == "n" then
+        local id = FromBase36(body)
+        if id and id > 0 then return id, nil end
+        return nil, nil
+    end
+    if tag == "s" then
+        local idStr, sufStr = body:match("^p:(%d+):(%-?%d+)$")
+        if idStr then
+            return tonumber(idStr), tonumber(sufStr) or 0
+        end
+        if body:match("^%d+$") then
+            return tonumber(body), nil
+        end
+    end
+    return nil, nil
+end
+
+local function CreateTransferProducer(sessionId, scope, baseRevision, revision, scanTime, frozenSource, protocol)
     local realm = MarketSync.GetSyncMarketRealm()
     local addonVersion = GetLocalAddonVersion()
+    local useProtocol3 = (tonumber(protocol) or SYNC_PROTOCOL_MIN) >= 3
+        and type(MarketSync.ToBase82) == "function"
+    local txProtocol = useProtocol3 and 3 or 2
+    local ToBase82 = MarketSync.ToBase82
 
     return coroutine.create(function()
         coroutine.yield(string.format("BEGIN;%s;%s;%s;%s;%s;%s;%d;%s", sessionId, scope, realm,
             ToBase36(baseRevision), ToBase36(revision), ToBase36(scanTime),
-            SYNC_PROTOCOL_REVISION, addonVersion), false)
+            txProtocol, addonVersion), false)
 
         local sequence = 0
         local recordCount = 0
+
+        if useProtocol3 then
+            -- Protocol 3: compact Base-82 D3 frames with @day[:offset]: group headers
+            -- and ascending itemID delta encoding for base items (~2x items/sec at the
+            -- same byte budget). Bootstrap (baseRevision == 0) sends only each item's
+            -- newest bucket point per day for maximum catch-up speed.
+            local groups = {}
+            local groupOrder = {}
+            local since = tonumber(baseRevision) or 0
+            local upperRevision = tonumber(revision) or 0
+            local isBootstrap = (scope == "M" and since == 0)
+
+            local function addToGroup(groupKey, day, offset, itemID, suffix, price, qty)
+                if not itemID or itemID <= 0 or not price or price <= 0 or not qty or qty < 0 then return end
+                local grp = groups[groupKey]
+                if not grp then
+                    grp = { day = day, offset = offset, items = {} }
+                    groups[groupKey] = grp
+                    groupOrder[#groupOrder + 1] = groupKey
+                end
+                grp.items[#grp.items + 1] = {
+                    itemID = itemID,
+                    suffix = suffix,
+                    price = price,
+                    qty = qty,
+                }
+            end
+
+            if scope == "M" then
+                for _, frozenRecord in ipairs(frozenSource or {}) do
+                    local day = frozenRecord.day
+                    local itemID, suffix = ParseTransferItemKey(frozenRecord.encodedKey)
+                    if itemID and itemID > 0 then
+                        local bestOffset, bestPrice, bestQty = nil, nil, nil
+                        for bucketOffset, priceB36, qtyB36 in string.gmatch(
+                            frozenRecord.history, "(%d+):([%w%-]+):([%w%-]+)") do
+                            local offset = tonumber(bucketOffset)
+                            local pointPrice = FromBase36(priceB36)
+                            local pointQuantity = FromBase36(qtyB36)
+                            local absoluteBucket = offset and ScanDayOffsetToBucket(day, offset) or -1
+                            if offset and offset >= 0 and offset < 48
+                                and pointPrice and pointPrice > 0 and pointQuantity and pointQuantity >= 0
+                                and absoluteBucket >= since and absoluteBucket <= upperRevision then
+                                if isBootstrap then
+                                    if not bestOffset or offset >= bestOffset then
+                                        bestOffset, bestPrice, bestQty = offset, pointPrice, pointQuantity
+                                    end
+                                else
+                                    addToGroup(day * 48 + offset, day, offset, itemID, suffix, pointPrice, pointQuantity)
+                                end
+                            end
+                        end
+                        if isBootstrap and bestOffset then
+                            addToGroup(day * 48 + bestOffset, day, bestOffset, itemID, suffix, bestPrice, bestQty)
+                        end
+                    end
+                end
+            else
+                for _, frozenRecord in ipairs(frozenSource or {}) do
+                    local itemID, suffix = ParseTransferItemKey(frozenRecord.encodedKey)
+                    if itemID and itemID > 0 then
+                        addToGroup(frozenRecord.day, frozenRecord.day, nil, itemID, suffix,
+                            frozenRecord.price, frozenRecord.quantity)
+                    end
+                end
+            end
+
+            table.sort(groupOrder)
+
+            local buffer = ""
+            local bufferedRecords = 0
+            local currentGroupHeader = nil
+            local currentGroupHasItem = false
+            local prevItemID = nil
+
+            local function flushP3()
+                if buffer == "" then return end
+                sequence = sequence + 1
+                local payload = string.format("D3;%s;%s;%s;%s", sessionId, ToBase82(sequence), scope, buffer)
+                if #payload > MAX_WIRE_BYTES then
+                    error("encoded D3 frame exceeded wire limit: " .. tostring(#payload))
+                end
+                local records = bufferedRecords
+                buffer = ""
+                bufferedRecords = 0
+                currentGroupHeader = nil
+                currentGroupHasItem = false
+                prevItemID = nil
+                coroutine.yield(payload, false, records)
+            end
+
+            for _, gKey in ipairs(groupOrder) do
+                local grp = groups[gKey]
+                table.sort(grp.items, function(a, b)
+                    local sa = a.suffix == nil and 0 or 1
+                    local sb = b.suffix == nil and 0 or 1
+                    if sa ~= sb then return sa < sb end
+                    if a.itemID ~= b.itemID then return a.itemID < b.itemID end
+                    return (a.suffix or 0) < (b.suffix or 0)
+                end)
+                local header = scope == "M"
+                    and ("@" .. ToBase82(grp.day) .. ":" .. ToBase82(grp.offset) .. ":")
+                    or ("@" .. ToBase82(grp.day) .. ":")
+                currentGroupHeader = nil
+                currentGroupHasItem = false
+                prevItemID = nil
+
+                for _, it in ipairs(grp.items) do
+                    local fullEntry
+                    if it.suffix == nil then
+                        fullEntry = ToBase82(it.itemID) .. "_" .. ToBase82(it.price) .. "_" .. ToBase82(it.qty)
+                    else
+                        local sufText = it.suffix < 0 and ("-" .. ToBase82(-it.suffix)) or ToBase82(it.suffix)
+                        fullEntry = "p" .. ToBase82(it.itemID) .. "." .. sufText .. "_" .. ToBase82(it.price) .. "_" .. ToBase82(it.qty)
+                    end
+                    local nextHeader = string.format("D3;%s;%s;%s;", sessionId, ToBase82(sequence + 1), scope)
+                    local entryText
+                    local prefix
+                    if currentGroupHeader == header and currentGroupHasItem then
+                        if it.suffix == nil and prevItemID and it.itemID > prevItemID then
+                            entryText = ToBase82(it.itemID - prevItemID) .. "_" .. ToBase82(it.price) .. "_" .. ToBase82(it.qty)
+                        else
+                            entryText = fullEntry
+                        end
+                        prefix = ","
+                    else
+                        entryText = fullEntry
+                        prefix = (buffer == "" and "" or "~") .. header
+                    end
+
+                    if buffer ~= "" and (#nextHeader + #buffer + #prefix + #entryText) > MAX_WIRE_BYTES then
+                        flushP3()
+                        entryText = fullEntry
+                        prefix = header
+                        nextHeader = string.format("D3;%s;%s;%s;", sessionId, ToBase82(sequence + 1), scope)
+                    end
+                    if #nextHeader + #buffer + #prefix + #entryText > MAX_WIRE_BYTES then
+                        error("encoded D3 record exceeded wire limit")
+                    end
+                    buffer = buffer .. prefix .. entryText
+                    currentGroupHeader = header
+                    currentGroupHasItem = true
+                    if it.suffix == nil then prevItemID = it.itemID end
+                    bufferedRecords = bufferedRecords + 1
+                    recordCount = recordCount + 1
+                end
+            end
+
+            flushP3()
+            coroutine.yield(string.format("END;%s;%s;%s;%s;%s;%s;%s", sessionId, scope,
+                ToBase36(sequence), ToBase36(recordCount), ToBase36(baseRevision),
+                ToBase36(revision), ToBase36(scanTime)), true)
+            return
+        end
+
         local buffer = ""
         local bufferedRecords = 0
 
@@ -2378,7 +2581,7 @@ local function CreateTransferProducer(sessionId, scope, baseRevision, revision, 
     end)
 end
 
-function MarketSync.StartDirectedBroadcast(scope, sinceRevision, advertisedRevision, advertisedScanTime, sourceIdentity, requesterIdentity)
+function MarketSync.StartDirectedBroadcast(scope, sinceRevision, advertisedRevision, advertisedScanTime, sourceIdentity, requesterIdentity, requestedProtocol)
     if outboundTransfer or guildLane.phase == "sending" or guildLane.phase == "receiving" then return false end
     if not MarketSync.CanSync() or not MarketSync.CanParticipateInData(scope) then return false end
     if not MarketSync.IsLocalSyncIdentity(sourceIdentity) then return false end
@@ -2419,11 +2622,13 @@ function MarketSync.StartDirectedBroadcast(scope, sinceRevision, advertisedRevis
     if guildLane.timer then guildLane.timer:Cancel(); guildLane.timer = nil end
     if pullRequestPendingTimer then pullRequestPendingTimer:Cancel(); pullRequestPendingTimer = nil end
 
+    local negotiatedProtocol = GetNegotiatedProtocol(scope, requestedProtocol)
     outboundTransfer = {
         sessionId = sessionId,
         scope = scope,
         baseRevision = baseRevision,
-        producer = CreateTransferProducer(sessionId, scope, baseRevision, revision, scanTime, frozenSource),
+        protocol = negotiatedProtocol,
+        producer = CreateTransferProducer(sessionId, scope, baseRevision, revision, scanTime, frozenSource, negotiatedProtocol),
         frozenEntryCount = #frozenSource,
         lastProgressAt = GetTxClock(),
     }
@@ -2435,8 +2640,8 @@ function MarketSync.StartDirectedBroadcast(scope, sinceRevision, advertisedRevis
     end
     if MarketSync.LogNetworkEvent then
         MarketSync.LogNetworkEvent(string.format(
-            "|cff00ff00[Sync Start]|r Exact advertiser accepted %s request; session=%s, revision=%d, requested base=%d, guild base=%d, frozen entries=%d.",
-            scope == "N" and "neutral" or "main", sessionId, revision, requestedBase,
+            "|cff00ff00[Sync Start]|r Exact advertiser accepted %s request; session=%s, p%d, revision=%d, requested base=%d, guild base=%d, frozen entries=%d.",
+            scope == "N" and "neutral" or "main", sessionId, negotiatedProtocol, revision, requestedBase,
             baseRevision, #frozenSource))
     end
     return true

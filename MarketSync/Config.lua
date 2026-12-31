@@ -411,6 +411,43 @@ function MarketSync.FromBase36(s)
     return tonumber(s, 36) or 0
 end
 
+-- Delimiter-safe and WoW-escape-safe printable Base-82 codec for Protocol 3
+-- compact wire frames. Excludes ; , . : _ @ ~ | \ " ' whitespace and controls.
+local B82_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-/<=>?[]^{}"
+local B82_BASE = #B82_CHARS
+local B82_MAP = {}
+for i = 1, B82_BASE do
+    B82_MAP[string.byte(B82_CHARS, i)] = i - 1
+end
+
+function MarketSync.ToBase82(n)
+    n = math.floor(tonumber(n) or 0)
+    if n < 0 then return nil end
+    if n == 0 then return "0" end
+    local chars = {}
+    local idx = 0
+    while n > 0 do
+        local rem = n % B82_BASE
+        idx = idx + 1
+        chars[idx] = string.sub(B82_CHARS, rem + 1, rem + 1)
+        n = math.floor(n / B82_BASE)
+    end
+    local rev = {}
+    for i = 1, idx do rev[i] = chars[idx - i + 1] end
+    return table.concat(rev)
+end
+
+function MarketSync.FromBase82(s)
+    if type(s) ~= "string" or s == "" then return nil end
+    local value = 0
+    for i = 1, #s do
+        local digit = B82_MAP[string.byte(s, i)]
+        if digit == nil then return nil end
+        value = value * B82_BASE + digit
+    end
+    return value
+end
+
 function MarketSync.GetServerTime()
     if GetServerTime then
         local st = GetServerTime()

@@ -462,7 +462,97 @@ local function IsTargetFresher(scope, revision, scanTime, baseRevision, advertis
     return false, localRevision, localScanTime
 end
 
+local function ParseProtocol3Operations(session, finalSequence, expectedRecords)
+    if finalSequence < 0 or finalSequence > 100000 then return nil, "invalid final sequence" end
+    local FromBase82 = MarketSync.FromBase82
+    local ToBase36 = MarketSync.ToBase36
+    if type(FromBase82) ~= "function" or type(ToBase36) ~= "function" then
+        return nil, "base82 codec unavailable"
+    end
+    local operations = {}
+    local parsedRecords = 0
+
+    for sequence = 1, finalSequence do
+        local payload = session.chunks[sequence]
+        if not payload then return nil, "missing sequence " .. tostring(sequence) end
+        for group in string.gmatch(payload, "([^~]+)") do
+            local day, offset, entriesText
+            if session.scope == "M" then
+                local dayB82, offsetB82, rest = group:match("^@([^:]+):([^:]+):(.+)$")
+                day = FromBase82(dayB82)
+                offset = FromBase82(offsetB82)
+                entriesText = rest
+                if not day or day <= 0 or not offset or offset < 0 or offset >= 48 or not entriesText then
+                    return nil, "malformed D3 main group"
+                end
+            else
+                local dayB82, rest = group:match("^@([^:]+):(.+)$")
+                day = FromBase82(dayB82)
+                entriesText = rest
+                if not day or day <= 0 or not entriesText then
+                    return nil, "malformed D3 neutral group"
+                end
+            end
+
+            local prevItemID = nil
+            for entry in string.gmatch(entriesText, "([^,]+)") do
+                local keyText, priceB82, qtyB82 = entry:match("^([^_]+)_([^_]+)_([^_]+)$")
+                local price = FromBase82(priceB82)
+                local quantity = FromBase82(qtyB82)
+                if not keyText or not price or price <= 0 or not quantity or quantity < 0 then
+                    return nil, "malformed D3 entry"
+                end
+
+                local dbKey
+                if keyText:sub(1, 1) == "p" then
+                    local idB82, sufText = keyText:match("^p([^.]+)%.(.+)$")
+                    local itemID = FromBase82(idB82)
+                    local negSuf = sufText and sufText:sub(1, 1) == "-"
+                    local suffix = sufText and FromBase82(negSuf and sufText:sub(2) or sufText)
+                    if negSuf and suffix then suffix = -suffix end
+                    if not itemID or itemID <= 0 or suffix == nil then
+                        return nil, "malformed D3 suffix key"
+                    end
+                    dbKey = string.format("p:%d:%d", itemID, suffix)
+                else
+                    local deltaOrID = FromBase82(keyText)
+                    if not deltaOrID or deltaOrID <= 0 then
+                        return nil, "malformed D3 item key"
+                    end
+                    local itemID = prevItemID and (prevItemID + deltaOrID) or deltaOrID
+                    prevItemID = itemID
+                    dbKey = tostring(itemID)
+                end
+
+                parsedRecords = parsedRecords + 1
+                if session.scope == "M" then
+                    operations[#operations + 1] = {
+                        key = dbKey,
+                        day = day,
+                        history = string.format("%d:%s:%s", offset, ToBase36(price), ToBase36(quantity)),
+                    }
+                else
+                    operations[#operations + 1] = {
+                        key = dbKey,
+                        price = price,
+                        quantity = quantity,
+                        day = day,
+                    }
+                end
+            end
+        end
+    end
+
+    if parsedRecords ~= expectedRecords then
+        return nil, string.format("record count mismatch (%d/%d)", parsedRecords, expectedRecords)
+    end
+    return operations
+end
+
 local function ParseStagedOperations(session, finalSequence, expectedRecords)
+    if (tonumber(session.protocol) or 2) >= 3 then
+        return ParseProtocol3Operations(session, finalSequence, expectedRecords)
+    end
     if finalSequence < 0 or finalSequence > 100000 then return nil, "invalid final sequence" end
     local operations = {}
     local parsedRecords = 0
@@ -904,7 +994,7 @@ local function HandleAdvertisementV2(scope, realm, revisionText, countText, addo
     local existingPeer = MarketSync.SwarmPeers and MarketSync.SwarmPeers[senderName]
     local isNewlySeenPeer = not existingPeer or (now - (tonumber(existingPeer.time) or 0)) > 240
     if MarketSync.NoteSyncPeerBaseline then
-        MarketSync.NoteSyncPeerBaseline(scope, senderIdentity, revision)
+        MarketSync.NoteSyncPeerBaseline(scope, senderIdentity, revision, protocol)
     end
     if MarketSync.LogNetworkEvent then
         MarketSync.LogNetworkEvent(string.format(
@@ -971,7 +1061,7 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
         -- Sync.lua ranks the candidates deterministically and only the winning
         -- exact source starts after contention closes.
         MarketSync.ObserveGuildPull(scope, sourceIdentity, advertisedRevision, senderIdentity,
-            sinceRevision, advertisedScanTime)
+            sinceRevision, advertisedScanTime, protocol)
         return true
     end
 
@@ -1055,6 +1145,7 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
             baseRevision = baseRevision,
             revision = revision,
             scanTime = scanTime,
+            protocol = protocol,
             applyEligible = applyEligible,
             observationStarted = applyEligible,
             skipReason = skipReason,
@@ -1090,17 +1181,26 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
             MarketSync.UpdateSwarmUI(senderName, scope == "N" and "Sending Neutral" or "Sending")
         end
         return true
-    elseif msgType == "DATA" then
+    elseif msgType == "DATA" or msgType == "D3" then
         if prefix ~= dataPrefix or channel ~= "GUILD" then return true end
+        local isP3 = (msgType == "D3")
         local sessionId, sequenceText, scope, payload = p1, p2, p3, p4
-        local sequence = DecodeWireBase36(sequenceText)
+        local sequence = isP3 and (MarketSync.FromBase82 and MarketSync.FromBase82(sequenceText)) or DecodeWireBase36(sequenceText)
         if scope ~= "M" and scope ~= "N" then return true end
         if not MarketSync.TouchInboundTransfer(scope, sessionId, senderIdentity) then return true end
         local session = rxSessions[scope]
         if session and session.id == sessionId
             and string.lower(tostring(session.sender)) == string.lower(tostring(senderIdentity)) then
-            if not sequence or sequence <= 0 or sequence > 100000 or not payload or payload == "" then
-                session.invalidReason = "malformed DATA frame"
+            if isP3 and (tonumber(session.protocol) or 2) < 3 then
+                session.invalidReason = "unexpected D3 frame in protocol 2 session"
+                session.applyEligible = false
+                session.chunks = {}
+                session.chunkCount = 0
+                session.recordCount = 0
+                MarketSync.RxCount = 0
+                MarketSync.RxChunks = 0
+            elseif not sequence or sequence <= 0 or sequence > 100000 or not payload or payload == "" then
+                session.invalidReason = "malformed " .. msgType .. " frame"
                 session.applyEligible = false
                 session.chunks = {}
                 session.chunkCount = 0
@@ -1110,7 +1210,7 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
             elseif session.applyEligible and not session.invalidReason then
                 local priorPayload = session.chunks[sequence]
                 if priorPayload and priorPayload ~= payload then
-                    session.invalidReason = "conflicting duplicate DATA sequence " .. tostring(sequence)
+                    session.invalidReason = "conflicting duplicate " .. msgType .. " sequence " .. tostring(sequence)
                     session.applyEligible = false
                     session.chunks = {}
                     session.chunkCount = 0
@@ -1119,8 +1219,21 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
                     MarketSync.RxChunks = 0
                 elseif not priorPayload then
                     local chunkRecords = 0
-                    for _ in string.gmatch(payload, "[^,]+") do
-                        chunkRecords = chunkRecords + 1
+                    if isP3 then
+                        for group in string.gmatch(payload, "([^~]+)") do
+                            local entriesText = session.scope == "M"
+                                and group:match("^@[^:]+:[^:]+:(.+)$")
+                                or group:match("^@[^:]+:(.+)$")
+                            if entriesText then
+                                for _ in string.gmatch(entriesText, "[^,]+") do
+                                    chunkRecords = chunkRecords + 1
+                                end
+                            end
+                        end
+                    else
+                        for _ in string.gmatch(payload, "[^,]+") do
+                            chunkRecords = chunkRecords + 1
+                        end
                     end
                     session.chunks[sequence] = payload
                     session.chunkCount = session.chunkCount + 1

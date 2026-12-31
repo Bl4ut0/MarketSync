@@ -332,7 +332,7 @@ test('MSyncVer update channel broadcasts client versions across channels and onl
     sentMessages = {}
     assert(MarketSync.BroadcastVersionPing() == 1, "Should send 1 version ping to PARTY when not in guild")
     assert(sentMessages[1].prefix == "MSyncVer" and sentMessages[1].channel == "PARTY")
-    assert(sentMessages[1].msg == "VER;0.9.8-rc3;2;", "Beta client must advertise its own version ID, got " .. tostring(sentMessages[1].msg))
+    assert(sentMessages[1].msg == "VER;0.9.8-rc3;" .. tostring(MarketSync.SYNC_PROTOCOL_REVISION) .. ";", "Beta client must advertise its own version ID, got " .. tostring(sentMessages[1].msg))
     assert(MarketSync.BroadcastVersionPing() == 0, "Immediate repeat ping on same channel must be rate-limited")
 
     -- 3. Receiving MSyncVer on PARTY (no guild): prerelease peer NEVER notifies
