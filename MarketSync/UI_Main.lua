@@ -468,6 +468,7 @@ local function CreateMainFrame()
     function MarketSync.UpdateNetworkUI(txRate, rxRate, txAPIRate, txBytesRate, addonRates)
         MarketSync.TxRate = txRate or 0
         MarketSync.RxRate = rxRate or 0
+        local syncStatus = MarketSync.GetSyncTaskStatus and MarketSync.GetSyncTaskStatus() or nil
         if MainFrame and MainFrame.syncMonitor then
             local text
             if type(txAPIRate) == "string" then
@@ -482,9 +483,13 @@ local function CreateMainFrame()
                 text = string.format("|cffff8800● Tx: %.0f items/s|r", txRate)
             elseif rxRate > 0 then
                 text = string.format("|cff00ff00● Rx: %.0f items/s|r", rxRate)
-            elseif MarketSync.GetSyncTaskStatus and MarketSync.GetSyncTaskStatus().outbound then
-                local status = MarketSync.GetSyncTaskStatus()
-                text = status.throttled and "|cffffaa00● Sync: Waiting|r" or "|cff00ff00● Sync: Sending|r"
+            elseif syncStatus and syncStatus.outbound then
+                text = syncStatus.throttled and "|cffffaa00● Sync: Waiting|r" or "|cff00ff00● Sync: Sending|r"
+            elseif syncStatus and syncStatus.inbound then
+                local items = syncStatus.receivedItems or 0
+                text = items > 0
+                    and string.format("|cff00ff00● Sync: Receiving (%d)|r", items)
+                    or "|cff00ff00● Sync: Receiving|r"
             else
                 text = "|cff00ff00●|r |cff888888Sync: Idle|r"
             end
@@ -495,15 +500,28 @@ local function CreateMainFrame()
         end
 
         if MarketSyncMonitorFrame and MarketSyncMonitorFrame:IsShown() then
+            local rxBytesRate = tonumber(MarketSync.RxBytesRate) or 0
             MarketSyncMonitorFrame.txLabel:SetText(string.format("|cffff8800Tx: %.0f items/s|r", txRate or 0))
-            MarketSyncMonitorFrame.rxLabel:SetText(string.format("|cff00ff00Rx: %.0f items/s|r", rxRate or 0))
+            if rxBytesRate > 0 then
+                MarketSyncMonitorFrame.rxLabel:SetText(string.format("|cff00ff00Rx: %.0f items/s (%.0f B/s)|r", rxRate or 0, rxBytesRate))
+            else
+                MarketSyncMonitorFrame.rxLabel:SetText(string.format("|cff00ff00Rx: %.0f items/s|r", rxRate or 0))
+            end
             
             if type(txAPIRate) == "string" then
                 MarketSyncMonitorFrame.queueLabel:SetText(txAPIRate)
+            elseif syncStatus and syncStatus.inbound then
+                local chunks = syncStatus.receivedChunks or 0
+                local items = syncStatus.receivedItems or 0
+                if chunks > 0 then
+                    MarketSyncMonitorFrame.queueLabel:SetText(string.format("|cff00ff00Receiving (%d chunks, %d items)|r", chunks, items))
+                else
+                    MarketSyncMonitorFrame.queueLabel:SetText("|cff00ff00Sync Active (Receiving)|r")
+                end
             elseif (txRate or 0) > 0 or (rxRate or 0) > 0 then
                 MarketSyncMonitorFrame.queueLabel:SetText("|cff00ff00Sync Active|r")
-            elseif MarketSync.GetSyncTaskStatus and MarketSync.GetSyncTaskStatus().outbound then
-                local reason = MarketSync.GetSyncTaskStatus().waitReason
+            elseif syncStatus and syncStatus.outbound then
+                local reason = syncStatus.waitReason
                 MarketSyncMonitorFrame.queueLabel:SetText("|cffffaa00" .. (reason ~= "none" and reason or "Sync session active") .. "|r")
             elseif not IsInGuild or not IsInGuild() then
                 MarketSyncMonitorFrame.queueLabel:SetText("|cffaaaaaaNetwork: Disabled (No Guild)|r")

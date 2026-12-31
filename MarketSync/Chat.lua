@@ -811,6 +811,7 @@ function MarketSync.DiscardInboundSyncSession(scope, sessionId, reason)
         }
     end
     MarketSync.RxCount = 0
+    MarketSync.RxChunks = 0
     if MarketSync.UpdateSwarmUI then
         MarketSync.UpdateSwarmUI(UnitName("player"), nil)
         MarketSync.UpdateSwarmUI(session.senderName, "Idle")
@@ -1012,7 +1013,9 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
                 existing.applyEligible = false
                 existing.chunks = {}
                 existing.chunkCount = 0
+                existing.recordCount = 0
                 MarketSync.RxCount = 0
+                MarketSync.RxChunks = 0
             end
             return true
         end
@@ -1057,6 +1060,9 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
             skipReason = skipReason,
             chunks = {},
             chunkCount = 0,
+            recordCount = 0,
+            rxBytes = 0,
+            lastProgressLogAt = GetClockSeconds(),
         }
         if applyEligible and MarketSync.ObservationAPI and MarketSync.ObservationAPI.v1.HasListeners() then
             MarketSync.ObservationAPI.v1.Emit({ event = "start",
@@ -1064,6 +1070,20 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
                 scope = scope == "N" and "neutral" or "main", scanTime = scanTime })
         end
         MarketSync.RxCount = 0
+        MarketSync.RxChunks = 0
+        if MarketSync.LogNetworkEvent then
+            if applyEligible then
+                MarketSync.LogNetworkEvent(string.format(
+                    "|cff00ff00[Rx Start]|r Receiving %s session %s from %s (base %d -> %d).",
+                    scope == "N" and "Neutral" or "Main", tostring(sessionId), tostring(senderName or senderIdentity),
+                    baseRevision, revision))
+            else
+                MarketSync.LogNetworkEvent(string.format(
+                    "|cffaaaaaa[Rx Observe]|r Observing %s session %s from %s (%s).",
+                    scope == "N" and "Neutral" or "Main", tostring(sessionId), tostring(senderName or senderIdentity),
+                    tostring(skipReason or "ineligible")))
+            end
+        end
         if MarketSync.UpdateSwarmUI then
             MarketSync.UpdateSwarmUI(UnitName("player"), applyEligible
                 and (scope == "N" and "Receiving Neutral" or "Receiving") or "Observing Sync")
@@ -1084,7 +1104,9 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
                 session.applyEligible = false
                 session.chunks = {}
                 session.chunkCount = 0
+                session.recordCount = 0
                 MarketSync.RxCount = 0
+                MarketSync.RxChunks = 0
             elseif session.applyEligible and not session.invalidReason then
                 local priorPayload = session.chunks[sequence]
                 if priorPayload and priorPayload ~= payload then
@@ -1092,11 +1114,29 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
                     session.applyEligible = false
                     session.chunks = {}
                     session.chunkCount = 0
+                    session.recordCount = 0
                     MarketSync.RxCount = 0
+                    MarketSync.RxChunks = 0
                 elseif not priorPayload then
+                    local chunkRecords = 0
+                    for _ in string.gmatch(payload, "[^,]+") do
+                        chunkRecords = chunkRecords + 1
+                    end
                     session.chunks[sequence] = payload
                     session.chunkCount = session.chunkCount + 1
-                    MarketSync.RxCount = session.chunkCount
+                    session.recordCount = (session.recordCount or 0) + chunkRecords
+                    session.rxBytes = (session.rxBytes or 0) + #payload
+                    MarketSync.RxChunks = session.chunkCount
+                    MarketSync.RxCount = session.recordCount
+                    MarketSync.RxRecordsTotal = (MarketSync.RxRecordsTotal or 0) + chunkRecords
+                    local nowSec = GetClockSeconds()
+                    if MarketSync.LogNetworkEvent and (nowSec - (session.lastProgressLogAt or 0)) >= 30 then
+                        session.lastProgressLogAt = nowSec
+                        MarketSync.LogNetworkEvent(string.format(
+                            "|cff66ffcc[Rx Progress]|r Session %s: %d chunks (%d records, %.1f KB) staged from %s...",
+                            tostring(sessionId), session.chunkCount, session.recordCount,
+                            (session.rxBytes or 0) / 1024, tostring(session.senderName or senderName)))
+                    end
                 end
             end
         end
@@ -1187,6 +1227,7 @@ local function HandleProtocol2Message(msgType, p1, p2, p3, p4, p5, p6, p7, p8,
             end
         end
         MarketSync.RxCount = 0
+        MarketSync.RxChunks = 0
         if MarketSync.UpdateSwarmUI then
             MarketSync.UpdateSwarmUI(UnitName("player"), nil)
             MarketSync.UpdateSwarmUI(senderName, "Idle")
@@ -1256,6 +1297,11 @@ frame:SetScript("OnEvent", function(self, event, ...)
         end
 
         local senderIdentity = sender or senderName or "Unknown"
+
+        -- Track incoming MarketSync addon traffic so Rate Limiter and Network Monitor
+        -- reflect active receives (SendAddonMessage hooks only measure outgoing sends).
+        MarketSync.RxBytes = (MarketSync.RxBytes or 0) + (type(msg) == "string" and #msg or 0)
+        MarketSync.RxFrames = (MarketSync.RxFrames or 0) + 1
 
         -- Version backend channel works across GUILD, PARTY, RAID, and INSTANCE_CHAT
         -- even when the player is not in a guild or has guild sync disabled.
@@ -2037,8 +2083,9 @@ frame:SetScript("OnEvent", function(self, event, ...)
                             local currentDay = MarketSync.GetCurrentScanDay()
                             local scanDay = currentDay - wholeDays
                             local dayData = meta.days[tostring(scanDay)]
-                            if dayData and dayData.source and dayData.source ~= "Personal" then
-                                source = dayData.source
+                            local daySource = dayData and (MarketSync.UnpackMetaDay and MarketSync.UnpackMetaDay(dayData))
+                            if daySource and daySource ~= "Personal" then
+                                source = daySource
                             end
                         end
                         ageStr = wholeDays .. "d ago (" .. source .. ")"

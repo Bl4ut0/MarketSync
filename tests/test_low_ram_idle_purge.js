@@ -109,6 +109,17 @@ test('After Personal and Guild are freed, new scans and syncs go into Latest ins
   assert(status.latestReady and status.latestCount == before + 2, "a guild sync must not discard Latest")
   local index = MarketSync.GetProcessingIndexSources()
   assert(index and index["4340"] and index["4341"], "Processing sees the new rows")
+  local cached = MarketSync.GetLatestCachedEntry("4340")
+  assert(cached and cached.price == 777, "GetLatestCachedEntry reads the resident Latest entry")
+  assert(MarketSync.GetAuctionPrice("4340") == 777, "GetAuctionPrice reads Latest without touching raw DB")
+  -- Same-second single-item rescan updates Latest and tooltip price in place.
+  db.PersonalData["4340"].m = 888
+  MarketSync.RefreshPersonalBrowseIndexKeys({ ["4340"] = true })
+  Settle()
+  assert(MarketSync.GetIndexStatus().latestReady, "same-second rescan keeps Latest alive")
+  assert(MarketSync.GetLatestCachedEntry("4340").price == 888, "Latest updated in place")
+  assert(MarketSync.GetAuctionPrice("4340") == 888, "tooltip price updated in place")
+  assert(not Loaded("personal"), "Personal stays freed after single-item rescan")
 `);
 
 test('Nothing is freed with Low RAM mode off', `

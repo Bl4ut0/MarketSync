@@ -207,6 +207,16 @@ local function GetLatestIndex()
     end
     return LatestCache
 end
+-- O(1) read-only lookup for tooltips and price queries. Never builds Latest
+-- or loads any source index; returns nil when Latest is not resident.
+function MarketSync.GetLatestCachedEntry(dbKey)
+    if not LatestCache or dbKey == nil then return nil end
+    local entry = LatestCache[dbKey]
+    if type(entry) == "table" and (entry.price or 0) > 0 then
+        return entry
+    end
+    return nil
+end
 -- Declared before the release function, which wipes it. A later "local" would
 -- leave the release function writing to a global that is nil.
 local PersonalDirtyKeys = {}
@@ -228,12 +238,13 @@ local NeutralTotal, NeutralResolved = 0, 0
 local function LatestHoldsReleased()
     return LatestCache ~= nil and (PersonalReleasedForLatest or GuildReleasedForLatest)
 end
-local function MergeIntoLatest(dbKey, entry)
+local function MergeIntoLatest(dbKey, entry, allowEqual)
     if not (LatestCache and dbKey) then return end
     if type(entry) ~= "table" or (entry.price or 0) <= 0 then return end
     local current = LatestCache[dbKey]
     local newer = MarketSync.IsLatestEntryNewer
-    if not current or (newer and newer(entry, current)) or not newer then
+    if not current or (newer and newer(entry, current)) or not newer
+        or (allowEqual and entry.exactTime and current.exactTime and entry.exactTime == current.exactTime) then
         LatestCache[dbKey] = entry
     end
 end
@@ -487,8 +498,9 @@ local function BuildIndexEntry(dbKey, itemID, data, sourceMode, allowFallback)
 
         -- Determine source by checking per-day metadata first
         if meta and meta.days and meta.days[dayStr] then
-            source = meta.days[dayStr].source or "Guild"
-            exactTime = meta.days[dayStr].time or exactTime
+            local daySource, dayTime = MarketSync.UnpackMetaDay and MarketSync.UnpackMetaDay(meta.days[dayStr])
+            source = daySource or "Guild"
+            exactTime = dayTime or exactTime
         elseif isToday then
             -- If it was scanned today and we have NO sync metadata for today, it must be personal.
             source = "Personal"
@@ -678,7 +690,6 @@ end
 -- Auctionator provides the exact keys changed by a scan. Refresh only those
 -- personal rows; guild and neutral indices are independent of that source.
 local function ProcessPersonalDirtyKeys()
-    MarkLatestStale()
     if PersonalIndexBuilding then
         personalRefreshScheduled = false
         return
@@ -699,6 +710,10 @@ local function ProcessPersonalDirtyKeys()
         local isKnown = PersonalIndex[dbKey] ~= nil or PersonalPending[dbKey] ~= nil
         if isKnown ~= wasKnown then PersonalTotal = PersonalTotal + (isKnown and 1 or -1) end
         if (entry ~= nil) ~= wasResolved then PersonalResolved = PersonalResolved + (entry and 1 or -1) end
+        -- Patch Latest in place instead of discarding it for a full rebuild.
+        if LatestCache and data and itemID then
+            MergeIntoLatest(dbKey, entry or BuildLatestEntry(dbKey, itemID, data, "personal"), true)
+        end
         -- A new scan can make your row the newest on the Guild page too.
         if GuildIndexReady and itemID then
             local row, viewMode = MarketSync.GetGuildViewRow(dbKey)
@@ -745,7 +760,7 @@ local function ProcessLatestPersonalQueue()
         local itemID = ParseItemID(dbKey)
         local data = store[dbKey]
         if data and itemID then
-            MergeIntoLatest(dbKey, BuildLatestEntry(dbKey, itemID, data, "personal"))
+            MergeIntoLatest(dbKey, BuildLatestEntry(dbKey, itemID, data, "personal"), true)
         end
         processed = processed + 1
     end
@@ -763,19 +778,22 @@ local function ProcessLatestPersonalQueue()
 end
 
 function MarketSync.RefreshPersonalBrowseIndexKeys(keys)
-    if type(keys) == "table" and PersonalReleasedForLatest and not PersonalIndexReady
-        and not PersonalIndexBuilding and LatestHoldsReleased() then
+    if type(keys) == "table" and LatestCache ~= nil and not PersonalIndexBuilding then
+        -- Update Latest in place so a single-item scan refreshes tooltips and
+        -- the Latest tab without discarding Latest or rebuilding source indexes.
         for dbKey in pairs(keys) do LatestPersonalQueue[dbKey] = true end
         if not latestQueueScheduled and next(LatestPersonalQueue) then
             latestQueueScheduled = true
             if C_Timer and C_Timer.After then C_Timer.After(0, ProcessLatestPersonalQueue)
             else ProcessLatestPersonalQueue() end
         end
+        if not PersonalIndexReady then return true end
+    end
+    if type(keys) ~= "table" then return false end
+    if not PersonalIndexReady and not PersonalIndexBuilding then
+        MarkLatestStale()
         return true
     end
-    MarkLatestStale()
-    if type(keys) ~= "table" then return false end
-    if not PersonalIndexReady and not PersonalIndexBuilding then return true end
     for dbKey in pairs(keys) do PersonalDirtyKeys[dbKey] = true end
     if PersonalIndexReady and not PersonalIndexBuilding and not personalRefreshScheduled and next(PersonalDirtyKeys) then
         personalRefreshScheduled = true
@@ -2565,16 +2583,16 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
                 self:UpdateResults()
                 return
             else
-                if lowRam then
-                    -- Latest was cleared after a scan or sync while Personal and Guild were
-                    -- released. Reload both so the merged index can be rebuilt.
-                    MarketSync.ForcePersonal = true
-                    MarketSync.ForceGuild = true
-                end
                 self.noResultsText:SetText(BrowseL("BROWSE_BUILDING_INDEX", "Building index, please wait..."))
                 self.noResultsText:Show()
                 self:UpdateResults()
-                BuildSearchIndex(function() self:RunSearch() end)
+                if lowRam and self.dataSource == "latest" and MarketSync.BuildLatestIndexDirect then
+                    -- Build Latest directly from raw saved data without allocating
+                    -- temporary Personal and Guild indexes first.
+                    MarketSync.BuildLatestIndexDirect(function() self:RunSearch() end)
+                else
+                    BuildSearchIndex(function() self:RunSearch() end)
+                end
                 return
             end
         end
@@ -2876,9 +2894,135 @@ function MarketSync.LoadGuildCache(callback)
     end
 end
 
+-- Builds LatestCache directly from raw PersonalData + GuildData in a single
+-- yielded pass, avoiding the 3x peak of building PersonalIndex and GuildIndex
+-- only to merge and discard them in Low RAM mode.
+local latestDirectBuilding = false
+local latestDirectCallbacks = {}
+function MarketSync.BuildLatestIndexDirect(callback)
+    if LatestCache ~= nil then
+        if callback then callback() end
+        return
+    end
+    if callback then latestDirectCallbacks[#latestDirectCallbacks + 1] = callback end
+    if latestDirectBuilding then return end
+    latestDirectBuilding = true
+    MarketSync.TouchLowRamSource("latest")
+
+    local speedLevel = (MarketSyncDB and MarketSyncDB.CacheSpeed) or 2
+    local preset = MarketSync.CacheSpeedPresets and (MarketSync.CacheSpeedPresets[speedLevel] or MarketSync.CacheSpeedPresets[2])
+    local yieldEvery = (preset and preset.yieldEvery) or 250
+
+    local co = coroutine.create(function()
+        local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB() or {}
+        local personal = realmDB.PersonalData
+        local guild = realmDB.GuildData
+        local merged = {}
+        local seen = {}
+        local processed = 0
+        local yieldLimit = 5
+        local timeOf = MarketSync.GetEntryObservedTime
+
+        local function PickAndBuild(dbKey)
+            if seen[dbKey] then return end
+            seen[dbKey] = true
+            local pRow = personal and personal[dbKey]
+            local gRow = guild and guild[dbKey]
+            local pOK = type(pRow) == "table" and ((tonumber(pRow.m) or 0) > 0)
+            local gOK = type(gRow) == "table" and ((tonumber(gRow.m) or 0) > 0)
+            if not pOK and not gOK then return end
+            local row, mode
+            if pOK and gOK then
+                local gt = timeOf and (timeOf(gRow) or 0) or 0
+                local pt = timeOf and (timeOf(pRow) or 0) or 0
+                if gt > pt then
+                    row, mode = gRow, "guild"
+                else
+                    row, mode = pRow, "personal"
+                end
+            elseif pOK then
+                row, mode = pRow, "personal"
+            else
+                row, mode = gRow, "guild"
+            end
+            local itemID = ParseItemID(dbKey)
+            if itemID then
+                local entry = BuildLatestEntry(dbKey, itemID, row, mode)
+                if entry and (entry.price or 0) > 0 then
+                    merged[dbKey] = entry
+                end
+            end
+        end
+
+        if type(personal) == "table" then
+            for dbKey in pairs(personal) do
+                PickAndBuild(dbKey)
+                processed = processed + 1
+                if processed >= yieldLimit then
+                    coroutine.yield()
+                    processed = 0
+                    yieldLimit = yieldEvery
+                end
+            end
+        end
+        if type(guild) == "table" then
+            for dbKey in pairs(guild) do
+                PickAndBuild(dbKey)
+                processed = processed + 1
+                if processed >= yieldLimit then
+                    coroutine.yield()
+                    processed = 0
+                    yieldLimit = yieldEvery
+                end
+            end
+        end
+
+        LatestCache = merged
+        if MarketSyncDB and MarketSyncDB.LowRamMode then
+            local kept = MarketSync.LowRamKeptSource and MarketSync.LowRamKeptSource()
+            if kept ~= "personal" and PersonalIndexReady then
+                PersonalIndex, PersonalDirtyKeys, PersonalPending = {}, {}, {}
+                PersonalIndexReady, PersonalTotal, PersonalResolved = false, 0, 0
+            end
+            if kept ~= "guild" and not (MarketSync.LowRamKeepsGuild and MarketSync.LowRamKeepsGuild()) and GuildIndexReady then
+                GuildIndex, GuildPending = {}, {}
+                GuildIndexReady, GuildTotal, GuildResolved = false, 0, 0
+            end
+        end
+        PersonalReleasedForLatest = not PersonalIndexReady
+        GuildReleasedForLatest = not GuildIndexReady
+        latestDirectBuilding = false
+        MarketSync.TouchLowRamSource("latest")
+        if MarketSync.LogCacheEvent then
+            local count = 0
+            for _ in pairs(merged) do count = count + 1 end
+            MarketSync.LogCacheEvent(string.format("|cff00ff00[Latest]|r Built directly with %d items (no duplicate source indexes).", count))
+        end
+        local cbs = latestDirectCallbacks
+        latestDirectCallbacks = {}
+        for _, cb in ipairs(cbs) do cb() end
+    end)
+
+    local ticker
+    ticker = C_Timer.NewTicker(0.01, function()
+        if not MarketSync.CanBuildCache() then return end
+        if coroutine.status(co) == "dead" then
+            ticker:Cancel()
+            return
+        end
+        local ok, err = coroutine.resume(co)
+        if not ok then
+            ticker:Cancel()
+            latestDirectBuilding = false
+            latestDirectCallbacks = {}
+            print("|cffff0000[MarketSync] Latest index error:|r", err)
+        end
+    end)
+end
+
 -- Builds the source kept loaded for the Main tab (Low RAM "keep Main tab
--- source loaded"). Latest is merged from Personal and Guild, which are then
--- released again.
+-- source loaded"). Latest builds directly from raw saved data when Guild
+-- isn't separately pinned, avoiding temporary Personal and Guild indexes.
 function MarketSync.PreloadKeptSource()
     local kept = MarketSync.LowRamKeptSource()
     if kept == "personal" then
@@ -2886,11 +3030,13 @@ function MarketSync.PreloadKeptSource()
     elseif kept == "guild" then
         MarketSync.LoadGuildCache()
     elseif kept == "latest" then
-        MarketSync.LoadPersonalCache(function()
+        if MarketSync.LowRamKeepsGuild and MarketSync.LowRamKeepsGuild() then
             MarketSync.LoadGuildCache(function()
-                if MarketSync.ReleaseSourceIndexesForLowRam then MarketSync.ReleaseSourceIndexesForLowRam() end
+                MarketSync.BuildLatestIndexDirect()
             end)
-        end)
+        else
+            MarketSync.BuildLatestIndexDirect()
+        end
     end
     return kept ~= nil
 end

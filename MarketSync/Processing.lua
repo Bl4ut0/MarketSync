@@ -4518,7 +4518,7 @@ function MarketSync.GetItemHistory(dbKey, opts)
                                 -- Per-day source attribution
                                 local source = "Personal"
                                 if meta and meta.days and meta.days[dayStr] then
-                                    local s = meta.days[dayStr].source
+                                    local s = MarketSync.UnpackMetaDay and MarketSync.UnpackMetaDay(meta.days[dayStr])
                                     if s then source = s:match("^([^%-]+)") or s end
                                 end
 
@@ -4553,7 +4553,7 @@ function MarketSync.GetItemHistory(dbKey, opts)
 
                 local source = "Personal"
                 if meta and meta.days and meta.days[dayStr] then
-                    local s = meta.days[dayStr].source
+                    local s = MarketSync.UnpackMetaDay and MarketSync.UnpackMetaDay(meta.days[dayStr])
                     if s then source = s:match("^([^%-]+)") or s end
                 elseif day == (MarketSync.GetCurrentScanDay and MarketSync.GetCurrentScanDay() or 0) then
                     source = "Personal"

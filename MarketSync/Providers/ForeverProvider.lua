@@ -132,12 +132,27 @@ function ForeverProvider.GetSnapshot(keyOrLink)
 
     -- The provider supplies the cumulative market; Personal browsing reads
     -- PersonalData directly and must never be overwritten by a guild quote.
+    -- Prefer the already-resident Latest index when valid so tooltips do not
+    -- inspect both raw tables on every hover.
+    local dbKey = tostring(key.itemID)
+    if key.itemSuffix and key.itemSuffix ~= 0 then
+        dbKey = "p:" .. key.itemID .. ":" .. key.itemSuffix
+    end
+    if MarketSync.GetLatestCachedEntry then
+        local cached = MarketSync.GetLatestCachedEntry(dbKey)
+        if cached and cached.price and cached.price > 0 then
+            return {
+                seenAt = cached.exactTime,
+                complete = true,
+                minUnitPrice = cached.price,
+                available = cached.available,
+                source = cached.source or "latest-cache",
+            }
+        end
+    end
+
     local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
     if realmDB and realmDB.PersonalData then
-        local dbKey = tostring(key.itemID)
-        if key.itemSuffix and key.itemSuffix ~= 0 then
-            dbKey = "p:" .. key.itemID .. ":" .. key.itemSuffix
-        end
         local entry = MarketSync.PickNewestMarketEntry(realmDB, dbKey)
         if entry then
             local price = entry.m

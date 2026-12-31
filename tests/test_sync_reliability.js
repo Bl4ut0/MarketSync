@@ -206,3 +206,38 @@ for(const kind of ['BEGIN','DATA','END']){
  assert(MarketSync.RemovePersonalCopiesFromGuild(db)==true and db.GuildCopyCleanup==1,'runs once')
  `);console.log('PASS scans stored once are still sent, and old guild copies are cleaned up');
 }
+{
+ // WHISPER traffic (e.g., OverlordF) must not starve MarketSync's GUILD budget
+ // when total API rate is well below the client ceiling, while a revision-0 peer
+ // in peerBaselineCensus must not widen an incremental pull to baseRevision 0.
+ const L=env();run(L,`
+ C_ChatInfo.SendAddonMessage('OverlordF',string.rep('x',800),'WHISPER')
+ clock=clock+1;tickers[1]()
+ assert(MarketSync.OtherTxBytesRate==800 and MarketSync.OtherWhisperTxBytesRate==800,'WHISPER bytes tracked separately')
+ Start()
+ Tick(10)
+ assert(#Accepted('BEGIN')==1 and #Accepted('DATA')>=2,'GUILD transfer proceeds without yielding to WHISPER bytes')
+ -- Reset and verify revision-0 census peer does not drag an incremental pull to 0
+ Tick(400)
+ local db=MarketSync.GetRealmDB()
+ local day=MarketSync.GetCurrentScanDay()
+ local oldBucket=(day-1)*48+1
+ local reqBucket=day*48+2
+ local newBucket=day*48+5
+ db.GuildData={
+  ['101']={m=10,latestBucket=oldBucket,vh={[tostring(day-1)]='1:a:1'}},
+  ['102']={m=20,latestBucket=newBucket,vh={[tostring(day)]='5:k:1'}},
+ }
+ db.PersonalData={}
+ db.LatestBucket=newBucket;db.SwarmTSF=2000
+ MarketSync.NoteSyncPeerBaseline('M','FreshDataPackPeer',0)
+ MarketSync.NoteSyncPeerBaseline('M','SlightlyBehindPeer',reqBucket-1)
+ local beforeBegin=#Accepted('BEGIN')
+ assert(MarketSync.StartDirectedBroadcast('M',reqBucket,newBucket,2000,'LocalPlayer','Requester'))
+ Tick(200)
+ local lastBegin=Accepted('BEGIN')[#Accepted('BEGIN')]
+ assert(#Accepted('BEGIN')==beforeBegin+1 and lastBegin,'incremental broadcast started')
+ local baseB36=lastBegin:match('^BEGIN;[^;]+;[^;]+;[^;]+;([^;]+);')
+ assert(MarketSync.FromBase36(baseB36)==reqBucket-1,'revision-0 peer ignored; non-zero peer still widens delta, got '..tostring(MarketSync.FromBase36(baseB36)))
+ `);console.log('PASS WHISPER decoupling and revision-0 baseline census guard');
+}

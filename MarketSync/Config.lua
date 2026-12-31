@@ -1664,11 +1664,34 @@ end
 -- METADATA PRUNING (Hybrid Retention Policy)
 -- ================================================================
 -- Prevents unbounded RAM growth from ItemMetadata accumulation.
--- Tier 1: Cap per-item `days` sub-tables to the N most recent scan days.
+-- Tier 1: Cap per-item `days` sub-tables to the N most recent scan days, and
+--         pack `{ source, time }` tables into compact "source|time" strings.
 -- Tier 2: Remove entire metadata entries for items not seen in 30 days.
 -- Designed to run once per login (deferred, low-priority).
-local MAX_DAYS_PER_ITEM = 7          -- Keep only the 7 most recent day entries per item
+local MAX_DAYS_PER_ITEM = 2          -- Keep only the 2 most recent day entries per item
 local STALE_THRESHOLD_SECONDS = 30 * 86400  -- 30 days in seconds
+
+function MarketSync.PackMetaDay(source, timestamp)
+    local s = type(source) == "string" and source or ""
+    local t = tonumber(timestamp)
+    if t and t > 0 then
+        return s .. "|" .. math.floor(t)
+    end
+    return s
+end
+
+function MarketSync.UnpackMetaDay(value)
+    if type(value) == "table" then
+        return value.source, tonumber(value.time)
+    elseif type(value) == "string" then
+        local src, ts = value:match("^(.*)|(%d+)$")
+        if src ~= nil then
+            return (src ~= "" and src or nil), tonumber(ts)
+        end
+        return (value ~= "" and value or nil), nil
+    end
+    return nil, nil
+end
 
 function MarketSync.PruneMetadata()
     local realmDB = MarketSync.GetRealmDB()
@@ -1677,6 +1700,7 @@ function MarketSync.PruneMetadata()
     local now = time()
     local prunedItems = 0      -- Entire entries removed (stale)
     local trimmedDays = 0      -- Individual day sub-entries trimmed
+    local packedDays = 0       -- Legacy table entries compacted to strings
     local totalItems = 0
 
     for key, meta in pairs(realmDB.ItemMetadata) do
@@ -1707,14 +1731,22 @@ function MarketSync.PruneMetadata()
                         trimmedDays = trimmedDays + 1
                     end
                 end
+
+                -- Migrate remaining legacy { source, time } tables into packed strings
+                for dayStr, entry in pairs(meta.days) do
+                    if type(entry) == "table" then
+                        meta.days[dayStr] = MarketSync.PackMetaDay(entry.source, entry.time)
+                        packedDays = packedDays + 1
+                    end
+                end
             end
         end
     end
 
-    if prunedItems > 0 or trimmedDays > 0 then
+    if prunedItems > 0 or trimmedDays > 0 or packedDays > 0 then
         MarketSync.Debug(string.format(
-            "PruneMetadata: %d/%d stale items removed, %d day-entries trimmed (cap: %d days/item, stale: %dd)",
-            prunedItems, totalItems, trimmedDays, MAX_DAYS_PER_ITEM, STALE_THRESHOLD_SECONDS / 86400
+            "PruneMetadata: %d/%d stale items removed, %d day-entries trimmed, %d packed (cap: %d days/item, stale: %dd)",
+            prunedItems, totalItems, trimmedDays, packedDays, MAX_DAYS_PER_ITEM, STALE_THRESHOLD_SECONDS / 86400
         ))
         if MarketSyncDB and MarketSyncDB.DebugMode then
             print(string.format(
@@ -1867,36 +1899,44 @@ function MarketSync.GetAuctionPrice(itemLink)
         end
     end
     local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
-    if realmDB and realmDB.PersonalData and itemLink then
+    if itemLink then
         local id, suffix = MarketSync.ParseItemIDFromDBKey(itemLink)
         local dbKey = (id and suffix and suffix ~= 0) and string.format("p:%d:%d", id, suffix)
             or (id and (type(itemLink) == "number" or tostring(itemLink):match("^%d+$")
                 or tostring(itemLink):match("item:%d+")) and tostring(id))
             or tostring(itemLink)
-        local entry = MarketSync.PickNewestMarketEntry(realmDB, dbKey)
-        if entry then
-            if entry.m and entry.m > 0 then
-                return entry.m
+        if MarketSync.GetLatestCachedEntry then
+            local cached = MarketSync.GetLatestCachedEntry(dbKey)
+            if cached and cached.price and cached.price > 0 then
+                return cached.price
             end
-            if entry.h and type(entry.h) == "table" then
-                local maxDay = -1
-                local latestStr = nil
-                for dayKey, histStr in pairs(entry.h) do
-                    local d = tonumber(dayKey)
-                    if d and d > maxDay then
-                        maxDay = d
-                        latestStr = histStr
-                    end
+        end
+        if realmDB and realmDB.PersonalData then
+            local entry = MarketSync.PickNewestMarketEntry(realmDB, dbKey)
+            if entry then
+                if entry.m and entry.m > 0 then
+                    return entry.m
                 end
-                if latestStr and type(latestStr) == "string" then
-                    local lastPoint = latestStr:match("[^,]+$")
-                    if lastPoint then
-                        local _, p_b36 = lastPoint:match("^(%d+):([%w%-]+):")
-                        if p_b36 and MarketSync.FromBase36 then
-                            local price = MarketSync.FromBase36(p_b36)
-                            if price and price > 0 then
-                                entry.m = price
-                                return price
+                if entry.h and type(entry.h) == "table" then
+                    local maxDay = -1
+                    local latestStr = nil
+                    for dayKey, histStr in pairs(entry.h) do
+                        local d = tonumber(dayKey)
+                        if d and d > maxDay then
+                            maxDay = d
+                            latestStr = histStr
+                        end
+                    end
+                    if latestStr and type(latestStr) == "string" then
+                        local lastPoint = latestStr:match("[^,]+$")
+                        if lastPoint then
+                            local _, p_b36 = lastPoint:match("^(%d+):([%w%-]+):")
+                            if p_b36 and MarketSync.FromBase36 then
+                                local price = MarketSync.FromBase36(p_b36)
+                                if price and price > 0 then
+                                    entry.m = price
+                                    return price
+                                end
                             end
                         end
                     end
@@ -1926,16 +1966,25 @@ function MarketSync.GetAuctionAge(itemLink)
         end
     end
     local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
-    if realmDB and realmDB.PersonalData and itemLink then
+    if itemLink then
         local id, suffix = MarketSync.ParseItemIDFromDBKey(itemLink)
         local dbKey = (id and suffix and suffix ~= 0) and string.format("p:%d:%d", id, suffix)
             or (id and (type(itemLink) == "number" or tostring(itemLink):match("^%d+$")
                 or tostring(itemLink):match("item:%d+")) and tostring(id))
             or tostring(itemLink)
-        local entry = MarketSync.PickNewestMarketEntry(realmDB, dbKey)
-        if entry then
-            local scanTime = tonumber(entry.observedAt) or (entry.d and MarketSync.ScanDayToTimestamp(entry.d))
-            return scanTime and math.max(0, time() - scanTime) / 86400 or nil
+        if MarketSync.GetLatestCachedEntry then
+            local cached = MarketSync.GetLatestCachedEntry(dbKey)
+            if cached then
+                if cached.age ~= nil then return cached.age end
+                if cached.exactTime then return math.max(0, time() - cached.exactTime) / 86400 end
+            end
+        end
+        if realmDB and realmDB.PersonalData then
+            local entry = MarketSync.PickNewestMarketEntry(realmDB, dbKey)
+            if entry then
+                local scanTime = tonumber(entry.observedAt) or (entry.d and MarketSync.ScanDayToTimestamp(entry.d))
+                return scanTime and math.max(0, time() - scanTime) / 86400 or nil
+            end
         end
     end
     return nil
@@ -2931,7 +2980,8 @@ function MarketSync.GetItemPriceAndScanInfo(keyOrLink, opts)
     if meta and source ~= "Auctionator" and not (pEntry and (pEntry.source or MarketSync.IsWebAuctionRecord(pEntry))) then
         local dayStr = tostring(pEntry and pEntry.d or currentDay)
         if meta.days and meta.days[dayStr] then
-            source = meta.days[dayStr].source or source or "Guild Sync"
+            local daySource = MarketSync.UnpackMetaDay and MarketSync.UnpackMetaDay(meta.days[dayStr])
+            source = daySource or source or "Guild Sync"
         elseif meta.lastSource then
             source = meta.lastSource or source
         end

@@ -192,6 +192,24 @@ function MarketSync.UpdateSwarmUI(user, status)
     ScheduleMonitorRefresh()
 end
 
+function MarketSync.TouchSwarmPeer(user, fallbackStatus)
+    if not user or user == "" then return end
+    local canonical, isLocal = CanonicalizeSwarmUser(user)
+    if not canonical or canonical == "" then return end
+    local normTarget = NormalizeSwarmPeerKey(canonical)
+    local now = time()
+    for peerKey, info in pairs(MarketSync.SwarmPeers) do
+        local peerIsLocal = isLocal and MarketSync.IsLocalSyncIdentity and MarketSync.IsLocalSyncIdentity(peerKey)
+        if (peerIsLocal or NormalizeSwarmPeerKey(peerKey) == normTarget) and type(info) == "table" then
+            info.time = now
+            return
+        end
+    end
+    if fallbackStatus and MarketSync.UpdateSwarmUI then
+        MarketSync.UpdateSwarmUI(canonical, fallbackStatus)
+    end
+end
+
 function MarketSync.ClearTransientSwarmStates()
     local now = time()
     local changed = false
@@ -212,10 +230,21 @@ RenderSwarmUI = function()
     if not MonitorFrame or not MonitorFrame:IsShown() then return end
     local now = time()
 
+    local activeTransferStatuses = {
+        ["Sending"] = true,
+        ["Sending Neutral"] = true,
+        ["Receiving"] = true,
+        ["Receiving Neutral"] = true,
+    }
+    local syncStatus = MarketSync.GetSyncTaskStatus and MarketSync.GetSyncTaskStatus() or nil
+    local transferActive = syncStatus and (syncStatus.inbound or syncStatus.outbound)
+
     local sortedPeers = {}
     for peer, info in pairs(MarketSync.SwarmPeers) do
-        -- Expire silent queue entries after 7 minutes (> max 330s periodic ADV + retry headroom).
-        if now - info.time > 420 then
+        -- Expire silent queue entries after 7 minutes (> max 330s periodic ADV + retry headroom),
+        -- but never drop an actively transferring peer mid-stream.
+        local isActiveTransferPeer = transferActive and activeTransferStatuses[info.status]
+        if not isActiveTransferPeer and (now - info.time > 420) then
             MarketSync.SwarmPeers[peer] = nil
         else
             table.insert(sortedPeers, { name = peer, status = info.status, time = info.time })
@@ -336,8 +365,8 @@ RefreshTaskManager = function(force)
         "Source: " .. tostring(sync.source or "none"),
         string.format("Outbound: %s  Inbound: %s  Throttled: %s", tostring(sync.outbound == true),
             tostring(sync.inbound == true), tostring(sync.throttled == true)),
-        string.format("Control queued: %d  Sent: %d  Received: %d", sync.controlQueued or 0,
-            sync.sentItems or 0, sync.receivedItems or 0),
+        string.format("Control queued: %d  Sent: %d  Received: %d items (%d chunks)", sync.controlQueued or 0,
+            sync.sentItems or 0, sync.receivedItems or 0, sync.receivedChunks or 0),
         string.format("Transfer snapshot: %d entries  Pending frame: %d B", sync.frozenEntryCount or 0,
             sync.pendingFrameBytes or 0),
         string.format("Queued control payload: %d B", sync.queuedControlBytes or 0),
@@ -348,8 +377,8 @@ RefreshTaskManager = function(force)
         string.format("Own API acceptance: %d accepted / %d refused; %d retries; %d aborted transfers",
             (sync.sendStats or {}).accepted or 0, (sync.sendStats or {}).refused or 0,
             (sync.queueStats or {}).retries or 0, (sync.queueStats or {}).aborted or 0),
-        string.format("Traffic: Tx %.1f/s, Rx %.1f/s; other-addon attempts %.0f B/s, %.1f API/s",
-            network.txRate or 0, network.rxRate or 0, network.otherBytes or 0,
+        string.format("Traffic: Tx %.1f/s, Rx %.1f/s (%.0f B/s); other-addon attempts %.0f B/s, %.1f API/s",
+            network.txRate or 0, network.rxRate or 0, sync.rxBytesRate or 0, network.otherBytes or 0,
             network.otherAPIs or 0),
     }, "\n"))
 
@@ -1247,8 +1276,21 @@ function MarketSync.UpdateRateMonitor(txRate, rxRate, txAPIRate, txBytesRate, ad
     if not RateMonitorFrame or not RateMonitorFrame:IsShown() then return end
 
     local apiRateSafe = tonumber(txAPIRate) or 0
+    local rxBytesRate = tonumber(MarketSync.RxBytesRate) or 0
+    local rxFramesRate = tonumber(MarketSync.RxFramesRate) or 0
+    local syncStatus = MarketSync.GetSyncTaskStatus and MarketSync.GetSyncTaskStatus() or nil
     RateMonitorFrame.txMsgLabel:SetText(string.format("All-addon send attempts: %.1f/sec", apiRateSafe))
-    RateMonitorFrame.rxMsgLabel:SetText(string.format("MarketSync received records: %.1f/sec", rxRate or 0))
+    if rxBytesRate > 0 or rxFramesRate > 0 then
+        RateMonitorFrame.rxMsgLabel:SetText(string.format(
+            "MarketSync received: %.1f items/s (%.0f B/s · %.1f/s)",
+            rxRate or 0, rxBytesRate, rxFramesRate))
+    elseif syncStatus and syncStatus.inbound then
+        RateMonitorFrame.rxMsgLabel:SetText(string.format(
+            "MarketSync received: %d items (%d chunks staged)",
+            syncStatus.receivedItems or 0, syncStatus.receivedChunks or 0))
+    else
+        RateMonitorFrame.rxMsgLabel:SetText(string.format("MarketSync received records: %.1f/sec", rxRate or 0))
+    end
     RateMonitorFrame.txByteLabel:SetText(string.format("Attempted payload: %.0f B/s", txBytesRate or 0))
     local rates = MarketSync.SyncSendRates or {}
     RateMonitorFrame.deliveryLabel:SetText(string.format("Own API: %.1f accepted/s · %.1f refused/s", rates.accepted or 0, rates.refused or 0))

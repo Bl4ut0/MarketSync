@@ -225,6 +225,57 @@ test('Swarm Queue retains peers up to 420s (> max 330s ADV period) and expires a
     clock = 2421 -- 421s elapsed (> 420s TTL)
     RenderSwarmUI()
     assert(MarketSync.SwarmPeers["Guildie"] == nil, "silent peer must expire after 420s")
+
+    -- Active transfer peers stay alive via TouchSwarmPeer and active-lane protection past 420s
+    MarketSync.UpdateSwarmUI("Whacking Day", "Sending")
+    MarketSync.UpdateSwarmUI("LocalPlayer", "Receiving")
+    MarketSync.GetSyncTaskStatus = function() return { inbound = true, outbound = false } end
+    clock = 2900 -- 479s elapsed (> 420s TTL)
+    RenderSwarmUI()
+    assert(MarketSync.SwarmPeers["Whacking Day"] ~= nil and MarketSync.SwarmPeers["Whacking Day"].status == "Sending",
+      "active sender must not be purged after 420s during an active transfer")
+    MarketSync.TouchSwarmPeer("Whacking Day", "Sending")
+    assert(MarketSync.SwarmPeers["Whacking Day"].time == 2900, "TouchSwarmPeer refreshes timestamp")
+  `);
+});
+
+test('Protocol 2 DATA frames count actual records (not chunks) and incoming RxBytes/RxFrames', () => {
+  const L = makeForeverEnv();
+  run(L, `
+    local db = MarketSync.GetRealmDB()
+    local day = MarketSync.GetCurrentScanDay()
+    local bucket = day * 48 + 10
+    db.GuildData = {}
+    db.PersonalData = {}
+    db.LatestBucket = bucket - 2
+    db.SwarmTSF = 1000
+    MarketSync.RxBytes = 0
+    MarketSync.RxFrames = 0
+    MarketSync.RxRecordsTotal = 0
+
+    local sess = "rxcounttest"
+    local dataPrefix = MarketSync.DATA_PREFIXES[1]
+    chatFrame.scripts.OnEvent(chatFrame, "CHAT_MSG_ADDON", dataPrefix,
+      string.format("BEGIN;%s;M;pvp@Horde;%s;%s;%s;2;0.9.8-rc5",
+        sess, MarketSync.ToBase36(bucket - 2), MarketSync.ToBase36(bucket), MarketSync.ToBase36(2000)),
+      "GUILD", "Whacking Day")
+    assert(MarketSync.RxCount == 0 and MarketSync.RxChunks == 0, "BEGIN resets RxCount and RxChunks")
+
+    local chunkPayload = string.format("s101_%s_10:a:1,s102_%s_10:b:2,s103_%s_10:c:3",
+      MarketSync.ToBase36(day), MarketSync.ToBase36(day), MarketSync.ToBase36(day))
+    chatFrame.scripts.OnEvent(chatFrame, "CHAT_MSG_ADDON", dataPrefix,
+      string.format("DATA;%s;1;M;%s", sess, chunkPayload),
+      "GUILD", "Whacking Day")
+
+    assert(MarketSync.RxChunks == 1, "RxChunks should be 1, got " .. tostring(MarketSync.RxChunks))
+    assert(MarketSync.RxCount == 3, "RxCount should reflect 3 actual records (not 1 chunk), got " .. tostring(MarketSync.RxCount))
+    assert(MarketSync.RxRecordsTotal == 3, "RxRecordsTotal should accumulate 3 records")
+    assert(MarketSync.RxBytes > #chunkPayload, "RxBytes should track incoming MarketSync addon bytes")
+    assert(MarketSync.RxFrames >= 2, "RxFrames should count incoming MarketSync addon frames")
+
+    local task = MarketSync.GetSyncTaskStatus()
+    assert(task.inbound == true and task.receivedItems == 3 and task.receivedChunks == 1,
+      "GetSyncTaskStatus must expose inbound records and chunks")
   `);
 });
 

@@ -128,6 +128,12 @@ local peerBaselineCensus = { M = {}, N = {} }
 
 MarketSync.TxCount = 0
 MarketSync.RxCount = 0
+MarketSync.RxChunks = 0
+MarketSync.RxRecordsTotal = 0
+MarketSync.RxBytes = 0
+MarketSync.RxFrames = 0
+MarketSync.RxBytesRate = 0
+MarketSync.RxFramesRate = 0
 MarketSync.AddonTxBytes = {}
 MarketSync.AddonTxAPI = {}
 MarketSync.TxBytes = 0
@@ -371,7 +377,7 @@ end
 local function GetMinimumRecentPeerBaseline(scope, requestedRevision)
     local census = peerBaselineCensus[scope]
     local minimum = math.max(0, math.floor(tonumber(requestedRevision) or 0))
-    if not census then return minimum end
+    if not census or minimum == 0 then return minimum end
 
     local now = type(time) == "function" and time() or 0
     for identity, entry in pairs(census) do
@@ -379,7 +385,10 @@ local function GetMinimumRecentPeerBaseline(scope, requestedRevision)
             census[identity] = nil
         else
             local revision = tonumber(entry.revision)
-            if revision and revision >= 0 and revision < minimum then
+            -- Ignore revision-0 peers (fresh logins or DataPack-only clients) when
+            -- widening an incremental pull so they do not force a full 7-day dump
+            -- on every small guild update; they can request a bootstrap when idle.
+            if revision and revision > 0 and revision < minimum then
                 minimum = math.floor(revision)
             end
         end
@@ -682,6 +691,7 @@ local function ResetGuildLane(reason)
     guildLane.sessionId = nil
     pullInProgress = false
     pullRequestPending = false
+    MarketSync.RxChunks = 0
     CancelPullElection()
     CancelPullContention()
     if pullRequestPendingTimer then
@@ -760,6 +770,9 @@ function MarketSync.GetSyncTaskStatus()
         sendStats = MarketSync.SyncSendStats,
         lastFailure = MarketSync.LastSyncFailure,
         receivedItems = tonumber(MarketSync.RxCount) or 0,
+        receivedChunks = tonumber(MarketSync.RxChunks) or 0,
+        rxBytesRate = tonumber(MarketSync.RxBytesRate) or 0,
+        rxFramesRate = tonumber(MarketSync.RxFramesRate) or 0,
         sentItems = tonumber(MarketSync.TxCount) or 0,
     }
 end
@@ -989,6 +1002,19 @@ function MarketSync.TouchInboundTransfer(scope, sessionId, sourceIdentity)
     if guildLane.scope ~= scope or guildLane.sessionId ~= sessionId then return false end
     if sourceIdentity and NormalizeIdentity(guildLane.source) ~= NormalizeIdentity(sourceIdentity) then return false end
     ArmGuildLaneTimeout("receiving")
+    if MarketSync.TouchSwarmPeer then
+        local senderFallback = scope == "N" and "Sending Neutral" or "Sending"
+        local localFallback = scope == "N" and "Receiving Neutral" or "Receiving"
+        if sourceIdentity and sourceIdentity ~= "" then
+            MarketSync.TouchSwarmPeer(sourceIdentity, senderFallback)
+        elseif guildLane.source and guildLane.source ~= "" then
+            MarketSync.TouchSwarmPeer(guildLane.source, senderFallback)
+        end
+        local localName = MarketSync.GetLocalPlayerDisplayName and MarketSync.GetLocalPlayerDisplayName() or (type(UnitName) == "function" and UnitName("player"))
+        if localName and localName ~= "" then
+            MarketSync.TouchSwarmPeer(localName, localFallback)
+        end
+    end
     return true
 end
 
@@ -1009,7 +1035,12 @@ end
 local function RefillTxBudget(now)
     local elapsed = math.max(0, math.min(2, now - (txBudgetUpdatedAt or now)))
     txBudgetUpdatedAt = now
-    local externalBytes = math.max(0, tonumber(MarketSync.OtherTxBytesRate) or 0)
+    local totalExternalBytes = math.max(0, tonumber(MarketSync.OtherTxBytesRate) or 0)
+    local whisperExternalBytes = math.max(0, tonumber(MarketSync.OtherWhisperTxBytesRate) or 0)
+    -- WHISPER relays (e.g., OverlordF) do not share MarketSync's GUILD channel
+    -- budget, though high-rate API bursts across all transports still trigger the
+    -- global API safety gate below.
+    local externalBytes = math.max(0, totalExternalBytes - whisperExternalBytes)
     local externalAPI = math.max(0, tonumber(MarketSync.OtherTxAPIRate) or 0)
     local refillRate = math.max(0, TX_DATA_BUDGET_BYTES_PER_SECOND - externalBytes)
     if externalAPI >= TX_OTHER_API_PAUSE_RATE then refillRate = 0 end
@@ -1202,6 +1233,12 @@ C_Timer.NewTicker(TX_TICK_SECONDS, function()
     transfer.waitReason = nil
     transfer.lastProgressAt = now
     transfer.lastLeaseAt = now
+    if MarketSync.TouchSwarmPeer then
+        local senderName = MarketSync.GetLocalPlayerDisplayName and MarketSync.GetLocalPlayerDisplayName() or (type(UnitName) == "function" and UnitName("player"))
+        if senderName and senderName ~= "" then
+            MarketSync.TouchSwarmPeer(senderName, transfer.scope == "N" and "Sending Neutral" or "Sending")
+        end
+    end
     if isBeginFrame then transfer.began = true end
     if transfer.throttled and MarketSync.UpdateSwarmUI then
         MarketSync.UpdateSwarmUI(UnitName("player"), transfer.scope == "N" and "Sending Neutral" or "Sending")
@@ -1222,7 +1259,7 @@ end
 -- ================================================================
 -- NETWORK MONITORING (Tx/Rx per second)
 -- ================================================================
-local lastTx, lastRx, lastTxBytes, lastTxAPI = 0, 0, 0, 0
+local lastTx, lastRx, lastRxRecordsTotal, lastRxBytes, lastRxFrames, lastTxBytes, lastTxAPI = 0, 0, 0, 0, 0, 0, 0
 local lastAddonBytes, lastTransportBytes, lastOwnStats = {}, {}, {}
 local lastTrafficSample = GetTime()
 
@@ -1249,6 +1286,7 @@ local NO_TRANSPORTS = {}
 -- Store global rates for sync ticker throttling
 MarketSync.GlobalTxAPIRate = 0
 MarketSync.GlobalTxBytesRate = 0
+MarketSync.OtherWhisperTxBytesRate = 0
 MarketSync.OtherTransportRates = otherTransports
 MarketSync.SyncSendRates = syncSendRates
 
@@ -1258,18 +1296,34 @@ C_Timer.NewTicker(1.0, function()
     if elapsed <= 0 then return end
     lastTrafficSample = now
     local txRate = math.max(0, (MarketSync.TxCount or 0) - lastTx) / elapsed
-    local rxRate = math.max(0, (MarketSync.RxCount or 0) - lastRx) / elapsed
+    local currentRxRecordsTotal = MarketSync.RxRecordsTotal or 0
+    local rxDelta = currentRxRecordsTotal - lastRxRecordsTotal
+    local rxRate
+    if rxDelta > 0 then
+        rxRate = rxDelta / elapsed
+    else
+        rxRate = math.max(0, (MarketSync.RxCount or 0) - lastRx) / elapsed
+    end
+    local currentRxBytes = MarketSync.RxBytes or 0
+    local currentRxFrames = MarketSync.RxFrames or 0
+    local rxBytesRate = math.max(0, currentRxBytes - lastRxBytes) / elapsed
+    local rxFramesRate = math.max(0, currentRxFrames - lastRxFrames) / elapsed
     local currentTxBytes = MarketSync.TxBytes or 0
     local currentTxAPI = MarketSync.TxAPICalls or 0
     local txBytesRate = math.max(0, currentTxBytes - lastTxBytes) / elapsed
     local txAPIRate = math.max(0, currentTxAPI - lastTxAPI) / elapsed
     lastTx = MarketSync.TxCount or 0
     lastRx = MarketSync.RxCount or 0
+    lastRxRecordsTotal = currentRxRecordsTotal
+    lastRxBytes = currentRxBytes
+    lastRxFrames = currentRxFrames
     lastTxBytes = currentTxBytes
     lastTxAPI = currentTxAPI
 
     MarketSync.GlobalTxAPIRate = txAPIRate
     MarketSync.GlobalTxBytesRate = txBytesRate
+    MarketSync.RxBytesRate = rxBytesRate
+    MarketSync.RxFramesRate = rxFramesRate
 
     -- Per addon prefix rates. The send hook writes AddonTxBytes and AddonTxAPI
     -- together, so AddonTxBytes holds every prefix.
@@ -1331,6 +1385,7 @@ C_Timer.NewTicker(1.0, function()
     MarketSync.SyncTxAPIRate = syncAPIRate
     MarketSync.OtherTxBytesRate = math.max(0, txBytesRate - syncBytesRate)
     MarketSync.OtherTxAPIRate = math.max(0, txAPIRate - syncAPIRate)
+    MarketSync.OtherWhisperTxBytesRate = (otherTransports.WHISPER and otherTransports.WHISPER.rate) or 0
     MarketSync.OtherTransportRates = otherTransports
     MarketSync.SyncSendRates = syncSendRates
     local sendStats = MarketSync.SyncSendStats
@@ -2548,7 +2603,7 @@ function MarketSync.UpdateLocalDBByKey(key, price_or_day, day_or_histStr, qty_or
                 realmDB.ItemMetadata[key] = meta
             end
             if not meta.days then meta.days = {} end
-            meta.days[dayStr] = { source = sender, time = time() }
+            meta.days[dayStr] = MarketSync.PackMetaDay and MarketSync.PackMetaDay(sender, time()) or { source = sender, time = time() }
             meta.lastSource = sender
             meta.lastTime = time()
             
@@ -2629,7 +2684,7 @@ function MarketSync.UpdateLocalDBByKey(key, price_or_day, day_or_histStr, qty_or
             local isNewData = historyUpdated or (not priceData.h[scanDayStr])
             
             if not meta.days[scanDayStr] or isNewData then
-                meta.days[scanDayStr] = { source = sender, time = time() }
+                meta.days[scanDayStr] = MarketSync.PackMetaDay and MarketSync.PackMetaDay(sender, time()) or { source = sender, time = time() }
             end
             meta.lastSource = sender
             meta.lastTime = time()
