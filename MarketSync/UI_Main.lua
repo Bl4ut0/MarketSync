@@ -2342,9 +2342,9 @@ local function CreateMainFrame()
             kpiPack.sub:SetText(MarketSync.L("DBG_OPTIONAL_PACK"))
         end
 
-        kpiIndex.value:SetText(string.format("%s · ~%s", fmtNum(runtime.indexRows or 0), FmtSize(runtime.indexEstimatedKB or 0)))
-        kpiIndex.sub:SetText(string.format("P:%d  G:%d  N:%d",
-            index.personalResolved or 0, index.guildResolved or 0, index.neutralResolved or 0))
+        kpiIndex.value:SetText(string.format("%s resolved", fmtNum(runtime.indexRows or 0)))
+        kpiIndex.sub:SetText(string.format("L:%d  P:%d  G:%d  N:%d",
+            index.latestCount or 0, index.personalResolved or 0, index.guildResolved or 0, index.neutralResolved or 0))
         local activeTheme = MarketSync.GetUITheme and MarketSync.GetUITheme() or "auto"
         debugFooterStatus:SetText(MarketSync.L("DBG_UI_LABEL", activeTheme == "legacy" and MarketSync.L("THEME_LEGACY") or MarketSync.L("THEME_FOREVER")))
 
@@ -2379,18 +2379,17 @@ local function CreateMainFrame()
                 kb = snapshot.ledgerAddonKB or 0,
                 accent = { 0.35, 0.62, 0.90, 0.22 },
             },
-            { header = "|cffffd100MarketSync Tables & Indexes (Sampled)|r" },
+            { header = "|cffffd100MarketSync Tables & Indexes (Exact Counts)|r" },
         }
 
         local function AddPart(label, part, unit, isShared)
             local p = part or {}
             local c = p.count or 0
-            local kb = p.estimatedKB or 0
             entries[#entries + 1] = {
                 name = label,
                 records = string.format("%s %s", fmtNum(c), unit or "rows"),
-                size = "~" .. FmtSize(kb),
-                kb = isShared and 0 or kb,
+                size = "Exact count",
+                kb = 0,
                 accent = isShared and { 0.45, 0.45, 0.50, 0.16 } or { 0.75, 0.60, 0.28, 0.18 },
             }
         end
@@ -2403,27 +2402,20 @@ local function CreateMainFrame()
         entries[#entries + 1] = {
             name = "Active Search Indexes",
             records = string.format("%s resolved", fmtNum(runtime.indexRows or 0)),
-            size = "~" .. FmtSize(runtime.indexEstimatedKB or 0),
-            kb = runtime.indexEstimatedKB or 0,
+            size = "Exact count",
+            kb = 0,
             accent = { 0.75, 0.60, 0.28, 0.18 },
         }
         AddPart("Item Info Cache", storage.itemInfo, "items")
         AddPart("Price History Log", storage.history, "rows")
         AddPart("Character Inventories", storage.inventory, "chars")
         local recAlertCount = ((storage.recipes or {}).count or 0) + ((storage.alerts or {}).count or 0)
-        local recAlertKB = ((storage.recipes or {}).estimatedKB or 0) + ((storage.alerts or {}).estimatedKB or 0)
         entries[#entries + 1] = {
             name = "Saved Recipes & Alerts",
             records = string.format("%s entries", fmtNum(recAlertCount)),
-            size = "~" .. FmtSize(recAlertKB),
-            kb = recAlertKB,
-            accent = { 0.75, 0.60, 0.28, 0.18 },
-        }
-        entries[#entries + 1] = {
-            name = "|cffffd700MarketSync Storage Subtotal|r",
-            records = "Owned SavedVariables",
-            size = "|cffffd700~" .. FmtSize(snapshot.storedEstimatedKB or 0) .. "|r",
+            size = "Exact count",
             kb = 0,
+            accent = { 0.75, 0.60, 0.28, 0.18 },
         }
         AddPart("Provider Live Store* (Shared)", storage.provider, "rows", true)
 
@@ -2433,8 +2425,8 @@ local function CreateMainFrame()
                 entries[#entries + 1] = {
                     name = p.key .. (p.active and " |cff40cf78[Active]|r" or ""),
                     records = string.format("%s items", fmtNum(p.count or 0)),
-                    size = "~" .. FmtSize(p.estimatedKB or 0),
-                    kb = p.estimatedKB or 0,
+                    size = "Exact count",
+                    kb = 0,
                     accent = p.active and { 0.25, 0.78, 0.45, 0.24 } or { 0.40, 0.55, 0.65, 0.16 },
                 }
             end

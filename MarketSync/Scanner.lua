@@ -349,7 +349,18 @@ local function RecordScanObservation(itemKey, unitPrice, available, isCommodity,
         realmDB.PartialScanTime = now
     end
     realmDB.LatestBucket = math.max(tonumber(realmDB.LatestBucket) or 0, bucketID)
+    if realmDB.ItemMetadata and realmDB.ItemMetadata[dbKey] then
+        local meta = realmDB.ItemMetadata[dbKey]
+        meta.lastSource = "Personal"
+        meta.lastTime = now
+        if meta.days then
+            meta.days[dayStr] = MarketSync.PackMetaDay and MarketSync.PackMetaDay("Personal", now) or { source = "Personal", time = now }
+        end
+    end
     if MarketSync.MergePersonalIntoGuild then MarketSync.MergePersonalIntoGuild(dbKey) end
+    if not isFullScan and MarketSync.RefreshPersonalBrowseIndexKeys then
+        MarketSync.RefreshPersonalBrowseIndexKeys({ [dbKey] = true })
+    end
     if observationAPI then
         observationAPI.Emit({ event = "observation",
             scanId = S.ObservationScanID or standaloneScanID,

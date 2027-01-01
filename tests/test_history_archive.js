@@ -39,7 +39,7 @@ sim.run(`
   local db = MarketSync.GetRealmDB()
   db.PersonalData["4471"] = { m = 5, d = today, latestBucket = today * 48 + 5, h = {
     ["20714"] = "5:b4:a",           -- today: stays
-    ["20700"] = "D:2s:30:2v:4",     -- 14 days ago: archived
+    ["20699"] = "D:2s:30:2v:4",     -- 15 days ago: archived (past Full's 14 hot days)
     ["W_2952"] = "W:10:20:15:10",   -- weekly summary: archived
   }, vh = { ["20714"] = "5:b4:a" } }
   db.GuildData = db.GuildData or {}
@@ -66,12 +66,12 @@ test('Loading moves older days out of the main saved data', `
   local db = MarketSync.GetRealmDB()
   local p = db.PersonalData["4471"]
   assert(p.h["20714"] == "5:b4:a", "today stays in the main saved data")
-  assert(p.h["20700"] == nil and p.h["W_2952"] == nil, "older days left the main saved data")
+  assert(p.h["20699"] == nil and p.h["W_2952"] == nil, "older days left the main saved data")
   assert(p.vh["20714"] == "5:b4:a", "sync history is never moved")
   assert(db.GuildData["4471"].h["20690"] == nil and db.GuildData["4471"].h["20713"] == "3:5:1", "guild rows follow the same rule")
   local realm = MarketSync.GetFactionRealmKey()
   local archived = MarketSyncHistoryDB.realms[realm].PersonalData["4471"].h
-  assert(archived["20700"] == "D:2s:30:2v:4" and archived["W_2952"] == "W:10:20:15:10", "older days are in the archive")
+  assert(archived["20699"] == "D:2s:30:2v:4" and archived["W_2952"] == "W:10:20:15:10", "older days are in the archive")
   assert(MarketSync.LoadHistoryArchive() and historyLoads == 1, "loading again does nothing")
 `);
 
@@ -79,7 +79,7 @@ test('Analytics still sees the full history', `
   local history = MarketSync.GetItemHistory("4471")
   local days = {}
   for _, point in ipairs(history) do days[point.day] = true end
-  assert(days[20714] and days[20700], "recent and archived days both appear")
+  assert(days[20714] and days[20699], "recent and archived days both appear")
   assert(days[2952 * 7], "archived weekly summary appears")
 `);
 
@@ -88,7 +88,7 @@ test('Retention also trims the archive', `
   MarketSync.DownsampleRetention()
   local realm = MarketSync.GetFactionRealmKey()
   local store = MarketSyncHistoryDB.realms[realm].PersonalData
-  assert(store["4471"] == nil or (store["4471"].h["20700"] == nil and store["4471"].h["W_2952"] == nil),
+  assert(store["4471"] == nil or (store["4471"].h["20699"] == nil and store["4471"].h["W_2952"] == nil),
     "Light drops archived days older than 30 days")
   MarketSyncDB.HistoryKept = "full"
 `);

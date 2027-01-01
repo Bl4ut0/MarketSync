@@ -27,15 +27,18 @@ function test(name, chunk) {
   passed++;
 }
 
-test('History kept defaults to Full and rejects unknown presets', `
+test('History kept defaults to Standard and rejects unknown presets', `
   MarketSyncDB.HistoryKept = nil
-  assert(MarketSync.GetHistoryKept() == "full", "default is Full")
+  assert(MarketSync.GetHistoryKept() == "standard", "default is Standard")
   local hot, warm, cold, importDays = MarketSync.GetRetentionDays()
-  assert(hot == 7 and warm == 30 and cold == 180 and importDays == 3, "Full matches the old constants")
+  assert(hot == 7 and warm == 30 and cold == 90 and importDays == 1, "Standard keeps 7 hot days")
   assert(MarketSync.SetHistoryKept("bogus") == false, "unknown preset is refused")
-  assert(MarketSync.GetHistoryKept() == "full", "refused preset changes nothing")
+  assert(MarketSync.GetHistoryKept() == "standard", "refused preset changes nothing")
   MarketSyncDB.HistoryKept = "nonsense"
-  assert(MarketSync.GetHistoryKept() == "full", "a bad saved value falls back to Full")
+  assert(MarketSync.GetHistoryKept() == "standard", "a bad saved value falls back to Standard")
+  MarketSyncDB.HistoryKept = "full"
+  local fHot, fWarm, fCold, fImport = MarketSync.GetRetentionDays()
+  assert(fHot == 14 and fWarm == 30 and fCold == 180 and fImport == 3, "Full keeps 14 hot days")
 `);
 
 test('Light keeps less history than Full when retention runs', `
@@ -57,7 +60,7 @@ test('Light keeps less history than Full when retention runs', `
   local row = Fresh()
   MarketSync.DownsampleRetention()
   assert(row.h["20710"]:sub(1, 2) ~= "D:", "Full keeps day 4 as raw detail")
-  assert(row.h["20700"]:sub(1, 2) == "D:", "Full keeps day 14 as a daily summary")
+  assert(row.h["20700"]:sub(1, 2) ~= "D:", "Full keeps day 14 as raw detail")
   assert(row.h["W_" .. math.floor(20660 / 7)], "Full keeps day 54 as a weekly summary")
 
   MarketSyncDB.HistoryKept = "light"

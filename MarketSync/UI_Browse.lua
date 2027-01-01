@@ -189,6 +189,9 @@ local NeutralIncomingBuffer = {}
 local PersonalIndexReady = false
 local PersonalIndexBuilding = false
 local GuildIndexReady = false
+local latestDirectBuilding = false
+local latestDirectTicker = nil
+local latestDirectCallbacks = {}
 local NeutralIndexReady = false
 
 -- Low RAM Latest cache (phase 2c). When Personal and Guild are released, this
@@ -634,6 +637,9 @@ function MarketSync.InvalidateIndexCache()
     GuildIndexReady = false
     NeutralIndexReady = false
     PersonalIndexBuilding = false
+    latestDirectBuilding = false
+    wipe(latestDirectCallbacks)
+    if latestDirectTicker then latestDirectTicker:Cancel(); latestDirectTicker = nil end
     -- New tables, not wipe(): a wiped Lua table keeps its allocated slots.
     PersonalIndex, GuildIndex, NeutralIndex = {}, {}, {}
     wipe(GuildIncomingBuffer)
@@ -1439,6 +1445,7 @@ MarketSync.GetIndexStatus = function()
         neutralSyncActive = NeutralSyncActive,
         neutralIncoming = NeutralIncomingCount,
         latestReady = LatestCache ~= nil,
+        latestBuilding = latestDirectBuilding,
         latestCount = latestCount,
         personalReleased = PersonalReleasedForLatest and not PersonalIndexReady,
         guildReleased = GuildReleasedForLatest and not GuildIndexReady,
@@ -1454,7 +1461,7 @@ MarketSync.GetProcessingIndexSources = function()
     if LatestCache ~= nil and not (PersonalIndexReady and GuildIndexReady) then
         return LatestCache, nil
     end
-    if PersonalIndexBuilding or (not PersonalIndexReady and not GuildIndexReady) then return nil end
+    if PersonalIndexBuilding or latestDirectBuilding or (not PersonalIndexReady and not GuildIndexReady) then return nil end
     return PersonalIndexReady and PersonalIndex or {}, GuildIndexReady and GuildIndex or nil
 end
 
@@ -2255,8 +2262,11 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
         elseif panel.dataSource == "neutral" then
             MarketSync.LoadNeutralCache(onDone)
         elseif panel.dataSource == "latest" then
-            -- Latest reads both Personal and Guild, so load both before searching
-            MarketSync.LoadPersonalCache(function() MarketSync.LoadGuildCache(onDone) end)
+            if MarketSync.BuildLatestIndexDirect then
+                MarketSync.BuildLatestIndexDirect(onDone)
+            else
+                MarketSync.LoadPersonalCache(function() MarketSync.LoadGuildCache(onDone) end)
+            end
         else
             MarketSync.LoadPersonalCache(onDone)
         end
@@ -2578,23 +2588,20 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
 
         if not isReady then
             local lowRam = MarketSyncDB and MarketSyncDB.LowRamMode
-            if lowRam and self.dataSource ~= "latest" then
+            if lowRam then
                 if self.noResultsText then self.noResultsText:Hide() end
                 self:UpdateResults()
                 return
-            else
-                self.noResultsText:SetText(BrowseL("BROWSE_BUILDING_INDEX", "Building index, please wait..."))
-                self.noResultsText:Show()
-                self:UpdateResults()
-                if lowRam and self.dataSource == "latest" and MarketSync.BuildLatestIndexDirect then
-                    -- Build Latest directly from raw saved data without allocating
-                    -- temporary Personal and Guild indexes first.
-                    MarketSync.BuildLatestIndexDirect(function() self:RunSearch() end)
-                else
-                    BuildSearchIndex(function() self:RunSearch() end)
-                end
-                return
             end
+            self.noResultsText:SetText(BrowseL("BROWSE_BUILDING_INDEX", "Building index, please wait..."))
+            self.noResultsText:Show()
+            self:UpdateResults()
+            if self.dataSource == "latest" and MarketSync.BuildLatestIndexDirect then
+                MarketSync.BuildLatestIndexDirect(function() self:RunSearch() end)
+            else
+                BuildSearchIndex(function() self:RunSearch() end)
+            end
+            return
         end
 
         local activeCat = self.activeCategory
@@ -2803,7 +2810,9 @@ function MarketSync.CreateBrowsePanel(parent, dataSourceName)
                 local requested = (self.dataSource == "neutral" and MarketSync.ForceNeutral)
                     or (self.dataSource == "guild" and MarketSync.ForceGuild)
                     or (self.dataSource == "personal" and MarketSync.ForcePersonal)
-                if PersonalIndexBuilding and requested then
+                local isLoading = (self.dataSource == "latest" and latestDirectBuilding)
+                    or (PersonalIndexBuilding and requested)
+                if isLoading then
                     if notice.title then notice.title:SetText(BrowseL("BROWSE_LOW_RAM_LOADING_TITLE", "Loading scan data...")) end
                     notice.text:SetText(BrowseL("BROWSE_LOW_RAM_LOADING_DESC", "Building this tab's search list. Results appear when it is ready."))
                     if notice.btnLoad then
@@ -2897,8 +2906,6 @@ end
 -- Builds LatestCache directly from raw PersonalData + GuildData in a single
 -- yielded pass, avoiding the 3x peak of building PersonalIndex and GuildIndex
 -- only to merge and discard them in Low RAM mode.
-local latestDirectBuilding = false
-local latestDirectCallbacks = {}
 function MarketSync.BuildLatestIndexDirect(callback)
     if LatestCache ~= nil then
         if callback then callback() end
@@ -2992,6 +2999,7 @@ function MarketSync.BuildLatestIndexDirect(callback)
         PersonalReleasedForLatest = not PersonalIndexReady
         GuildReleasedForLatest = not GuildIndexReady
         latestDirectBuilding = false
+        latestDirectTicker = nil
         MarketSync.TouchLowRamSource("latest")
         if MarketSync.LogCacheEvent then
             local count = 0
@@ -3003,21 +3011,25 @@ function MarketSync.BuildLatestIndexDirect(callback)
         for _, cb in ipairs(cbs) do cb() end
     end)
 
+    if latestDirectTicker then latestDirectTicker:Cancel(); latestDirectTicker = nil end
     local ticker
     ticker = C_Timer.NewTicker(0.01, function()
         if not MarketSync.CanBuildCache() then return end
         if coroutine.status(co) == "dead" then
             ticker:Cancel()
+            if latestDirectTicker == ticker then latestDirectTicker = nil end
             return
         end
         local ok, err = coroutine.resume(co)
         if not ok then
             ticker:Cancel()
+            if latestDirectTicker == ticker then latestDirectTicker = nil end
             latestDirectBuilding = false
-            latestDirectCallbacks = {}
+            wipe(latestDirectCallbacks)
             print("|cffff0000[MarketSync] Latest index error:|r", err)
         end
     end)
+    latestDirectTicker = ticker
 end
 
 -- Builds the source kept loaded for the Main tab (Low RAM "keep Main tab
@@ -3113,7 +3125,7 @@ end
 -- Frees every Low RAM source that has been idle long enough. Returns the freed sources.
 function MarketSync.PurgeIdleLowRamSources(now)
     local freed = {}
-    if not (MarketSyncDB and MarketSyncDB.LowRamMode) or PersonalIndexBuilding then return freed end
+    if not (MarketSyncDB and MarketSyncDB.LowRamMode) or PersonalIndexBuilding or latestDirectBuilding then return freed end
     now = now or LowRamNow()
     local kept = MarketSync.LowRamKeptSource and MarketSync.LowRamKeptSource()
     for _, source in ipairs({ "personal", "guild", "neutral", "latest" }) do

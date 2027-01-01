@@ -2652,9 +2652,20 @@ function MarketSync.CreateProcessingPanel(parent)
                 and MarketSync.GetProcessingIndexSources()
             if not sources then
                 -- Low RAM leaves prices unloaded until something needs them.
-                -- Load Personal and Guild once, then run again; Low RAM frees
-                -- them later when they sit idle.
-                if not panel.loadingPrices and MarketSync.LoadPersonalCache and MarketSync.LoadGuildCache then
+                -- Build Latest directly instead of allocating Personal + Guild
+                -- first; Low RAM frees it later when idle.
+                if not panel.loadingPrices and MarketSync.BuildLatestIndexDirect then
+                    panel.loadingPrices = true
+                    statusSummary:SetText("|cffffd700Loading market prices...|r")
+                    MarketSync.BuildLatestIndexDirect(function()
+                        panel.loadingPrices = false
+                        if MarketSync.TouchLowRamSource then
+                            MarketSync.TouchLowRamSource("latest")
+                        end
+                        Start()
+                    end)
+                    return
+                elseif not panel.loadingPrices and MarketSync.LoadPersonalCache and MarketSync.LoadGuildCache then
                     panel.loadingPrices = true
                     statusSummary:SetText("|cffffd700Loading market prices...|r")
                     MarketSync.LoadPersonalCache(function()

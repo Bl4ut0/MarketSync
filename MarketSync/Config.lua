@@ -217,6 +217,74 @@ function MarketSync.PurgeDataPackRowsFromGuildData(realmDB)
     return removed
 end
 
+-- Eliminates parallel copies of the same item between PersonalData and
+-- GuildData. Each item stays only in whichever table holds the newest
+-- observation (preserving any older history days from the dropped row).
+-- Safe for sync: Data Pack rows are never moved into GuildData, and real
+-- personal scans are kept whenever they are equal or newer.
+function MarketSync.DeduplicateRealmStores(realmDB)
+    realmDB = realmDB or (MarketSync.GetRealmDB and MarketSync.GetRealmDB())
+    if type(realmDB) ~= "table" then return 0, 0 end
+    local personal = realmDB.PersonalData
+    local guild = realmDB.GuildData
+    if type(personal) ~= "table" or type(guild) ~= "table" then return 0, 0 end
+
+    local timeOf = MarketSync.GetEntryObservedTime
+    local droppedPersonal, droppedGuild = 0, 0
+    local function CopyMissingDays(dst, src, field)
+        if type(src[field]) ~= "table" then return end
+        if type(dst[field]) ~= "table" then dst[field] = {} end
+        for dayKey, val in pairs(src[field]) do
+            if dst[field][dayKey] == nil then dst[field][dayKey] = val end
+        end
+    end
+
+    local sharedKeys = {}
+    for dbKey in pairs(guild) do
+        if personal[dbKey] ~= nil then
+            sharedKeys[#sharedKeys + 1] = dbKey
+        end
+    end
+
+    for _, dbKey in ipairs(sharedKeys) do
+        local pRow = personal[dbKey]
+        local gRow = guild[dbKey]
+        if type(pRow) == "table" and type(gRow) == "table" then
+            local pTime = (timeOf and timeOf(pRow)) or 0
+            local gTime = (timeOf and timeOf(gRow)) or 0
+            local pBucket = tonumber(pRow.latestBucket) or 0
+            local gBucket = tonumber(gRow.latestBucket) or 0
+            local guildNewer = (gTime > pTime) or (gTime == pTime and gBucket > pBucket)
+
+            if guildNewer then
+                -- Keep only the newer Guild row; preserve any history days missing from Guild.
+                CopyMissingDays(gRow, pRow, "h")
+                if pRow.source ~= "Data Pack" then
+                    CopyMissingDays(gRow, pRow, "vh")
+                end
+                personal[dbKey] = nil
+                droppedPersonal = droppedPersonal + 1
+            elseif pRow.source ~= "Data Pack" then
+                -- Personal scan is equal or newer: drop the superseded Guild copy.
+                CopyMissingDays(pRow, gRow, "h")
+                CopyMissingDays(pRow, gRow, "vh")
+                guild[dbKey] = nil
+                droppedGuild = droppedGuild + 1
+            end
+        end
+    end
+
+    if (droppedPersonal + droppedGuild) > 0 then
+        if MarketSync.InvalidateSyncCounts then MarketSync.InvalidateSyncCounts() end
+        if MarketSync.LogCacheEvent then
+            MarketSync.LogCacheEvent(string.format(
+                "|cff00ff00[Dedupe]|r Unified %d duplicate items (dropped %d stale personal, %d stale guild).",
+                droppedPersonal + droppedGuild, droppedPersonal, droppedGuild))
+        end
+    end
+    return droppedPersonal, droppedGuild
+end
+
 function MarketSync.IsWebAuctionRecord(record)
     return type(record) == "table" and (record.source == "Web" or record.source == "DataPack"
         or (record.src == "DataPack" and not record.source))
@@ -734,6 +802,7 @@ function MarketSync.InitializeDB()
     if MarketSyncDB.EnableChatPriceCheck == nil then MarketSyncDB.EnableChatPriceCheck = true end
     if MarketSyncDB.EnableTooltipProb == nil then MarketSyncDB.EnableTooltipProb = true end
     if MarketSyncDB.EnableTooltipAuctionPrice == nil then MarketSyncDB.EnableTooltipAuctionPrice = true end
+    if MarketSyncDB.EnableTooltipNodePrice == nil then MarketSyncDB.EnableTooltipNodePrice = true end
     if MarketSyncDB.EnableProfessionCraftInfo == nil then MarketSyncDB.EnableProfessionCraftInfo = true end
     if MarketSyncDB.ShowRecipeListArrows == nil then MarketSyncDB.ShowRecipeListArrows = true end
     if MarketSyncDB.ShowRecipeListGold == nil then MarketSyncDB.ShowRecipeListGold = false end
@@ -1541,19 +1610,19 @@ MarketSync.RETENTION_COLD_DAYS = 180  -- Weekly summaries (local, 6 months)
 -- constants above. Smaller presets keep less saved data: the tiers shrink and a
 -- Data Pack import carries fewer days of history (importDays; 0 = latest price only).
 MarketSync.HISTORY_PRESETS = {
-    light    = { label = "Light",    hot = 3, warm = 7,  cold = 30,  importDays = 0,
-                 desc = "Smallest saved data: 3 days of detail, daily summaries to 7 days, weekly to 30 days. Data Pack imports keep the latest price only." },
-    standard = { label = "Standard", hot = 7, warm = 30, cold = 90,  importDays = 1,
+    light    = { label = "Light",    hot = 1,  warm = 7,  cold = 30,  importDays = 0,
+                 desc = "Smallest saved data: 1 day of detail, daily summaries to 7 days, weekly to 30 days. Data Pack imports keep the latest price only." },
+    standard = { label = "Standard", hot = 7,  warm = 30, cold = 90,  importDays = 1,
                  desc = "7 days of detail, daily summaries to 30 days, weekly to 90 days. Data Pack imports keep the latest price and its day." },
-    full     = { label = "Full",     hot = 7, warm = 30, cold = 180, importDays = 3,
-                 desc = "7 days of detail, daily summaries to 30 days, weekly to 180 days. Data Pack imports keep the latest price and 3 days of history." },
+    full     = { label = "Full",     hot = 14, warm = 30, cold = 180, importDays = 3,
+                 desc = "14 days of detail, daily summaries to 30 days, weekly to 180 days. Data Pack imports keep the latest price and 3 days of history." },
 }
 MarketSync.HISTORY_PRESET_ORDER = { "light", "standard", "full" }
 
 function MarketSync.GetHistoryKept()
     local key = MarketSyncDB and MarketSyncDB.HistoryKept
     if type(key) == "string" and MarketSync.HISTORY_PRESETS[key] then return key end
-    return "full"
+    return "standard"
 end
 
 function MarketSync.GetRetentionDays()

@@ -2,7 +2,11 @@
 ## Title: MarketSync
 ## Notes: The Guild Auction DB - Sync prices, check history, and browse offline.
 ## Author: Alex Mammen
-## Version: 0.9.8-rc5
+## Version: 0.9.8-rc6
+## IconTexture: Interface\Icons\INV_Misc_Coin_02
+## AddonCompartmentFunc: MarketSync_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: MarketSync_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: MarketSync_OnAddonCompartmentLeave
 ## SavedVariables: MarketSyncDB
 ## OptionalDeps: Auctionator, MarketSyncData
 ## AllowLoadGameType: camelot, mainline, classic, tbc, wrath, cata, mists

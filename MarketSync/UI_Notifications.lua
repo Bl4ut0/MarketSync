@@ -542,16 +542,20 @@ local function Truncate(text, maxLen)
     return s:sub(1, math.max(1, maxLen - 3)) .. "..."
 end
 
--- "4g 50s 20c", "4g50", "450s", "4.5" (gold) and "45000c" all work.
+-- "4g 50s 20c", "1.1.1" (g.s.c), "450s", "4.5" (gold) and "45000c" all work.
 local function ParseMoneyText(text)
     local raw = TrimText(text):lower():gsub(",", ".")
     if raw == "" then return 0 end
+    if not raw:find("[gsc]") then
+        local dg, ds, dc = raw:match("^(%d+)%.(%d+)%.(%d+)$")
+        if dg then
+            return math.max(0, math.floor((tonumber(dg) or 0) * 10000 + (tonumber(ds) or 0) * 100 + (tonumber(dc) or 0)))
+        end
+        return math.max(0, math.floor((tonumber(raw) or 0) * 10000 + 0.5))
+    end
     local g = tonumber(raw:match("([%d%.]+)%s*g")) or 0
     local s = tonumber(raw:match("([%d%.]+)%s*s")) or 0
     local c = tonumber(raw:match("([%d%.]+)%s*c")) or 0
-    if not raw:find("[gsc]") then
-        g = tonumber(raw) or 0
-    end
     return math.max(0, math.floor(g * 10000 + s * 100 + c + 0.5))
 end
 MarketSync.ParseAlertMoneyText = ParseMoneyText
@@ -1031,7 +1035,7 @@ function MarketSync.CreateNotificationsPanel(parent)
     priceBox:SetPoint("TOPLEFT", editView, "TOPLEFT", 14, -108)
     priceBox:SetAutoFocus(false)
     priceBox:SetText("")
-    AttachTip(priceBox, "Alert price", "Type 4g 50s, 450s or 4.5. MarketSync alerts when a listing is at or below it.")
+    AttachTip(priceBox, "Alert price", "Type 4g 50s, 4.50.20 (g.s.c), 450s or 4.5. MarketSync alerts when a listing is at or below it.")
     panel.priceBox = priceBox
 
     local function GetThresholdCopper()
@@ -1043,6 +1047,15 @@ function MarketSync.CreateNotificationsPanel(parent)
         priceBox:SetText(c > 0 and MoneyInputText(c) or "")
     end
     panel.SetThresholdCopper = SetThresholdCopper
+    priceBox:SetScript("OnEnterPressed", function(self)
+        local c = GetThresholdCopper()
+        if c > 0 then self:SetText(MoneyInputText(c)) end
+        self:ClearFocus()
+    end)
+    priceBox:SetScript("OnEditFocusLost", function(self)
+        local c = GetThresholdCopper()
+        if c > 0 then self:SetText(MoneyInputText(c)) end
+    end)
 
     local quickW = math.floor((RAIL_INNER_W - 8) / 3)
     local function QuickButton(index, label, factor, tip)

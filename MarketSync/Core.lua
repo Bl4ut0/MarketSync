@@ -72,6 +72,72 @@ local function CanOpenLedgerFromMinimap()
         and MarketSync.CanOpenLedger and MarketSync.CanOpenLedger()
 end
 
+local function HandleMinimapClick(button)
+    if button == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown() then
+        if not MarketSyncDB.NotificationMuteConfirmed then
+            StaticPopup_Show("MARKETSYNC_CONFIRM_SESSION_MUTE")
+        elseif MarketSync.ToggleNotificationMute then
+            MarketSync.ToggleNotificationMute()
+        end
+        return
+    elseif button == "RightButton" then
+        local openedLedger = not (IsShiftKeyDown and IsShiftKeyDown())
+            and CanOpenLedgerFromMinimap() and MarketSync.OpenLedgerShortcut()
+        if not openedLedger and MarketSync.OpenSettings then MarketSync.OpenSettings() end
+    elseif button == "MiddleButton" then
+        if MarketSync_ToggleUI then
+            MarketSync_ToggleUI()
+            -- Switch to Alerts tab (Tab 5)
+            if MarketSync.SelectMainFrameTab then
+                MarketSync.SelectMainFrameTab(5)
+            elseif MarketSyncMainFrame and MarketSyncMainFrame.tabs and MarketSyncMainFrame.tabs[5] then
+                MarketSyncMainFrame.tabs[5]:Click()
+            end
+        end
+    else
+        if MarketSync_ToggleUI then
+            MarketSync_ToggleUI()
+        end
+    end
+    -- Stop flashing on any click
+    if MarketSync.StopMinimapFlash then
+        MarketSync.StopMinimapFlash()
+    end
+end
+
+local function PopulateMinimapTooltip(tooltip)
+    tooltip:AddLine("MarketSync")
+    tooltip:AddLine(" ")
+    tooltip:AddLine(MarketSync.L("MINIMAP_LEFT"))
+    if CanOpenLedgerFromMinimap() then
+        tooltip:AddLine(MarketSync.L("MINIMAP_RIGHT_LEDGER"))
+        tooltip:AddLine(MarketSync.L("MINIMAP_SHIFT_RIGHT_SETTINGS"))
+    else
+        tooltip:AddLine(MarketSync.L("MINIMAP_RIGHT_SETTINGS"))
+    end
+    tooltip:AddLine(MarketSync.L("MINIMAP_MIDDLE"))
+    tooltip:AddLine(MarketSync.L("MINIMAP_SHIFT_LEFT"))
+    if MarketSync.NotificationsMuted then
+        tooltip:AddLine(MarketSync.L("MINIMAP_MUTED"))
+    end
+end
+
+-- Blizzard Addon Compartment dropdown hooks (WoW Forever / Retail)
+function MarketSync_OnAddonCompartmentClick(_, buttonName)
+    HandleMinimapClick(buttonName)
+end
+
+function MarketSync_OnAddonCompartmentEnter(_, menuButtonFrame)
+    if not GameTooltip or not menuButtonFrame then return end
+    GameTooltip:SetOwner(menuButtonFrame, "ANCHOR_LEFT")
+    PopulateMinimapTooltip(GameTooltip)
+    GameTooltip:Show()
+end
+
+function MarketSync_OnAddonCompartmentLeave()
+    if GameTooltip then GameTooltip:Hide() end
+end
+
 local function CreateMinimapButton()
     if not MarketSyncDB.MinimapIcon then MarketSyncDB.MinimapIcon = { hide = false, minimapPos = 225 } end
     
@@ -82,54 +148,8 @@ local function CreateMinimapButton()
         type = "launcher",
         text = "MarketSync",
         icon = "Interface\\Icons\\INV_Misc_Coin_02",
-        OnClick = function(self, button)
-            if button == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown() then
-                if not MarketSyncDB.NotificationMuteConfirmed then
-                    StaticPopup_Show("MARKETSYNC_CONFIRM_SESSION_MUTE")
-                elseif MarketSync.ToggleNotificationMute then
-                    MarketSync.ToggleNotificationMute()
-                end
-                return
-            elseif button == "RightButton" then
-                local openedLedger = not (IsShiftKeyDown and IsShiftKeyDown())
-                    and CanOpenLedgerFromMinimap() and MarketSync.OpenLedgerShortcut()
-                if not openedLedger and MarketSync.OpenSettings then MarketSync.OpenSettings() end
-            elseif button == "MiddleButton" then
-                if MarketSync_ToggleUI then
-                    MarketSync_ToggleUI()
-                    -- Switch to Alerts tab (Tab 5)
-                    if MarketSync.SelectMainFrameTab then
-                        MarketSync.SelectMainFrameTab(5)
-                    elseif MarketSyncMainFrame and MarketSyncMainFrame.tabs and MarketSyncMainFrame.tabs[5] then
-                        MarketSyncMainFrame.tabs[5]:Click()
-                    end
-                end
-            else
-                if MarketSync_ToggleUI then
-                    MarketSync_ToggleUI()
-                end
-            end
-            -- Stop flashing on any click
-            if MarketSync.StopMinimapFlash then
-                MarketSync.StopMinimapFlash()
-            end
-        end,
-        OnTooltipShow = function(tooltip)
-            tooltip:AddLine("MarketSync")
-            tooltip:AddLine(" ")
-            tooltip:AddLine(MarketSync.L("MINIMAP_LEFT"))
-            if CanOpenLedgerFromMinimap() then
-                tooltip:AddLine(MarketSync.L("MINIMAP_RIGHT_LEDGER"))
-                tooltip:AddLine(MarketSync.L("MINIMAP_SHIFT_RIGHT_SETTINGS"))
-            else
-                tooltip:AddLine(MarketSync.L("MINIMAP_RIGHT_SETTINGS"))
-            end
-            tooltip:AddLine(MarketSync.L("MINIMAP_MIDDLE"))
-            tooltip:AddLine(MarketSync.L("MINIMAP_SHIFT_LEFT"))
-            if MarketSync.NotificationsMuted then
-                tooltip:AddLine(MarketSync.L("MINIMAP_MUTED"))
-            end
-        end,
+        OnClick = function(_, button) HandleMinimapClick(button) end,
+        OnTooltipShow = PopulateMinimapTooltip,
     })
 
     icon:Register("MarketSync", MarketSyncLDB, MarketSyncDB.MinimapIcon)
@@ -1690,13 +1710,19 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1)
             end
         end)
 
-        -- STAGE 2.5: Metadata pruning (60s) - trim stale ItemMetadata to prevent RAM bloat
+        -- STAGE 2.5: Metadata pruning & store deduplication (60s)
         C_Timer.After(60, function()
             if MarketSync.PruneMetadata then
                 MarketSync.PruneMetadata()
             end
+            if MarketSync.DeduplicateRealmStores then
+                MarketSync.DeduplicateRealmStores()
+            end
             if MarketSync.ValidateItemInfoCacheAsync then
                 MarketSync.ValidateItemInfoCacheAsync()
+            end
+            if MarketSync.CollectFreedMemory then
+                MarketSync.CollectFreedMemory()
             end
         end)
 

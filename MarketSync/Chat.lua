@@ -865,6 +865,9 @@ local function CommitStagedSession(session, finalSequence, expectedRecords)
         end
     end
     realmDB.CachedScanStats = nil
+    if session.scope ~= "N" and MarketSync.DeduplicateRealmStores then
+        MarketSync.DeduplicateRealmStores(realmDB)
+    end
     if MarketSync.EvaluateNotificationsForRecord then
         -- Evaluate only records actually committed by this session. A global
         -- tracked-item sweep can surface unrelated stale cache entries as if

@@ -650,13 +650,22 @@ function MarketSync.CreateAnalyticsPanel(parent)
                             or icon
                             or (r and r.icon)
                             or 134400
+                        local itemPrice = candidate.price or 0
+                        if panel.historySource == "neutral" then
+                            local rdb = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
+                            local nRow = rdb and rdb.NeutralData and (rdb.NeutralData[k] or (id and rdb.NeutralData[tostring(id)]))
+                            itemPrice = (type(nRow) == "table" and tonumber(nRow.m)) or 0
+                        elseif panel.historySource == "datapack" and MarketSync.GetDataPackRecord then
+                            local dpRow = MarketSync.GetDataPackRecord(k or id)
+                            itemPrice = (type(dpRow) == "table" and tonumber(dpRow.m)) or 0
+                        end
                         table.insert(itemsList, {
                             dbKey = k,
                             itemID = id,
                             name = realName,
                             icon = realIcon,
                             quality = (r and r.quality) or qual or 1,
-                            price = candidate.price or 0,
+                            price = itemPrice,
                             sourceText = r and "Live Scan Feed" or "AH Scan Database",
                         })
                     end
@@ -692,7 +701,17 @@ function MarketSync.CreateAnalyticsPanel(parent)
                 if not name and C_Item and C_Item.RequestLoadItemDataByID then
                     pcall(C_Item.RequestLoadItemDataByID, id)
                 end
-                local p = MarketSync.GetAuctionPrice and MarketSync.GetAuctionPrice(id) or 0
+                local p = 0
+                if panel.historySource == "neutral" then
+                    local rdb = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
+                    local nRow = rdb and rdb.NeutralData and rdb.NeutralData[tostring(id)]
+                    p = (type(nRow) == "table" and tonumber(nRow.m)) or 0
+                elseif panel.historySource == "datapack" and MarketSync.GetDataPackRecord then
+                    local dpRow = MarketSync.GetDataPackRecord(tostring(id))
+                    p = (type(dpRow) == "table" and tonumber(dpRow.m)) or 0
+                else
+                    p = MarketSync.GetAuctionPrice and MarketSync.GetAuctionPrice(id) or 0
+                end
                 table.insert(itemsList, {
                     itemID = id,
                     name = name or ("Item #" .. id),
@@ -1098,6 +1117,7 @@ function MarketSync.CreateAnalyticsPanel(parent)
         panel.historySource = source
         if MarketSyncDB then MarketSyncDB.AnalyticsSource = source end
         if sourceDropdown then sourceDropdown:SetLabel(SourceLabel(source)) end
+        if RefreshItemsList then RefreshItemsList() end
         if panel.currentKey and panel.ShowItem then
             panel:ShowItem(panel.currentKey, panel.currentLink, panel.currentName, panel.currentIcon, panel.currentPrice)
         end

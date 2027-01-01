@@ -394,7 +394,7 @@ RefreshTaskManager = function(force)
     end
     local function Part(name)
         local part = storage[name] or {}
-        return string.format("%d rows, ~%s", part.count or 0, FmtSize(part.estimatedKB))
+        return string.format("%d rows", part.count or 0)
     end
     local pack = data.dataPack or {}
     local memLines = {
@@ -404,7 +404,7 @@ RefreshTaskManager = function(force)
         "MarketSyncLedger RAM: " .. (data.ledgerAddonKB and FmtSize(data.ledgerAddonKB) or "not loaded"),
         "Lua heap (all addons): " .. (data.luaHeapKB and FmtSize(data.luaHeapKB) or "unavailable"),
         "",
-        "|cffffd700MarketSync tables (sampled):|r",
+        "|cffffd700MarketSync tables (exact counts):|r",
         "Personal scans: " .. Part("personal"),
         "Guild sync prices: " .. Part("guildPrices"),
         "DataPack active: " .. Part("dataPackActive"),
@@ -415,21 +415,20 @@ RefreshTaskManager = function(force)
         "Inventories: " .. Part("inventory"),
         "Recipes: " .. Part("recipes"),
         "Alerts: " .. Part("alerts"),
-        "Storage subtotal: ~" .. FmtSize(data.storedEstimatedKB or 0),
         "Provider store*: " .. Part("provider"),
         "",
         "|cffffd700Runtime & search indexes:|r",
-        string.format("Active indexes: %d rows, ~%s", runtime.indexRows or 0, FmtSize(runtime.indexEstimatedKB or 0)),
+        string.format("Active indexes: %d rows", runtime.indexRows or 0),
         string.format("Recent scan results: %d  Peers: %d", runtime.recentResults or 0, runtime.peers or 0),
         "",
         "|cffffd700MarketSyncData pack:|r",
     }
     if pack.loaded then
         memLines[#memLines + 1] = string.format("Flavor: %s (v%s) · %s", tostring(pack.flavor), tostring(pack.version), tostring(pack.dataDate or "—"))
-        memLines[#memLines + 1] = string.format("Total: %d markets, %d items (~%s)", pack.partitionCount or 0, pack.totalRecords or 0, FmtSize(pack.estimatedKB or 0))
+        memLines[#memLines + 1] = string.format("Total: %d markets, %d items", pack.partitionCount or 0, pack.totalRecords or 0)
         for _, p in ipairs(pack.partitions or {}) do
-            memLines[#memLines + 1] = string.format("· %s%s: %d (~%s)",
-                p.key, p.active and " |cff40cf78[active]|r" or "", p.count or 0, FmtSize(p.estimatedKB or 0))
+            memLines[#memLines + 1] = string.format("· %s%s: %d items",
+                p.key, p.active and " |cff40cf78[active]|r" or "", p.count or 0)
         end
     else
         memLines[#memLines + 1] = "Not loaded"

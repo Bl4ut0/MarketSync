@@ -3852,13 +3852,19 @@ local function AddPriceLines(tooltip, data)
     end
     
     local itemID = nil
-    if link and link:match("item:(%d+)") then
-        itemID = tonumber(link:match("item:(%d+)"))
-    elseif link then
-        itemID = MarketSync.ParseItemIDFromDBKey(link)
+    local dataID = data and tonumber(data.id)
+    if dataID and dataID > 0 then
+        -- TooltipDataProcessor's data.id is the true hovered item (on recipe
+        -- tooltips, tooltip:GetItem() can return the embedded crafted item).
+        itemID = dataID
+        if link and tonumber(link:match("item:(%d+)")) ~= dataID then
+            link = nil
+        end
     end
-    if not itemID and data and data.id then
-        itemID = data.id
+    if not itemID and link and link:match("item:(%d+)") then
+        itemID = tonumber(link:match("item:(%d+)"))
+    elseif not itemID and link then
+        itemID = MarketSync.ParseItemIDFromDBKey(link)
     end
     if not itemID and name then
         local cleanName = name:match("%[(.-)%]") or name
@@ -4187,7 +4193,20 @@ local function AddPriceLines(tooltip, data)
             ilvl = select(4, SafeGetItemInfo(itemID)) or 0
         end
 
-        if quality and quality >= 2 and quality <= 4 and (classID == 2 or classID == 4) and ilvl > 0 then
+        -- Never show Disenchant Value on a recipe tooltip (belt-and-suspenders for
+        -- clients where GetItem/data.id points to the embedded crafted item).
+        local isRecipeTooltip = (classID == 9)
+        if not isRecipeTooltip and tooltip.GetName then
+            local left1 = _G[tooltip:GetName() .. "TextLeft1"]
+            local title = left1 and left1.GetText and left1:GetText()
+            if type(title) == "string" and (title:find("^Pattern:") or title:find("^Plans:")
+                or title:find("^Schematic:") or title:find("^Formula:") or title:find("^Recipe:")
+                or title:find("^Manual:") or title:find("^Design:")) then
+                isRecipeTooltip = true
+            end
+        end
+
+        if not isRecipeTooltip and quality and quality >= 2 and quality <= 4 and (classID == 2 or classID == 4) and ilvl > 0 then
             local ev, stale, missing, _, partial, drops =
                 MarketSync.EstimateDisenchantEV(quality, ilvl, classID, itemID)
             
@@ -4277,7 +4296,7 @@ function MarketSync.HasExtraTooltipDetails(itemID, link)
         if link then _, _, quality, _, _, _, _, _, _, _, _, classID = SafeGetItemInfo(link)
         else _, _, quality, _, _, _, _, _, _, _, _, classID = SafeGetItemInfo(itemID) end
         local ilvl = (link and SafeGetDetailedItemLevelInfo(link)) or (itemID and SafeGetDetailedItemLevelInfo(itemID)) or 0
-        if quality and quality >= 2 and quality <= 4 and (classID == 2 or classID == 4) and ilvl > 0 then
+        if classID ~= 9 and quality and quality >= 2 and quality <= 4 and (classID == 2 or classID == 4) and ilvl > 0 then
             local ev, _, _, _, _, drops = MarketSync.EstimateDisenchantEV(quality, ilvl, classID, itemID)
             if ev and ev > 0 and drops and #drops > 0 then return true end
         end
@@ -4325,6 +4344,124 @@ local function OnTooltipSetItem(tooltip, data)
 end
 MarketSync.PriceTooltipHook = OnTooltipSetItem
 
+-- World-object mouseover lookup for Herbs and Mining nodes (lowercased node
+-- name -> primary yielded itemID + label). Covers Classic / Forever / TBC / WotLK.
+local GATHER_NODE_ITEMS = {
+    -- Herbs
+    ["peacebloom"] = { id = 2447, kind = "Herb" },
+    ["silverleaf"] = { id = 765, kind = "Herb" },
+    ["earthroot"] = { id = 2449, kind = "Herb" },
+    ["mageroyal"] = { id = 785, kind = "Herb" },
+    ["briarthorn"] = { id = 2450, kind = "Herb" },
+    ["stranglekelp"] = { id = 3820, kind = "Herb" },
+    ["bruiseweed"] = { id = 2453, kind = "Herb" },
+    ["wild steelbloom"] = { id = 3355, kind = "Herb" },
+    ["grave moss"] = { id = 3369, kind = "Herb" },
+    ["kingsblood"] = { id = 3356, kind = "Herb" },
+    ["liferoot"] = { id = 3357, kind = "Herb" },
+    ["fadeleaf"] = { id = 3818, kind = "Herb" },
+    ["goldthorn"] = { id = 3821, kind = "Herb" },
+    ["khadgar's whisker"] = { id = 3358, kind = "Herb" },
+    ["wintersbite"] = { id = 3819, kind = "Herb" },
+    ["firebloom"] = { id = 4625, kind = "Herb" },
+    ["purple lotus"] = { id = 8831, kind = "Herb" },
+    ["arthas' tears"] = { id = 8836, kind = "Herb" },
+    ["sungrass"] = { id = 8838, kind = "Herb" },
+    ["blindweed"] = { id = 8839, kind = "Herb" },
+    ["ghost mushroom"] = { id = 8845, kind = "Herb" },
+    ["gromsblood"] = { id = 8846, kind = "Herb" },
+    ["golden sansam"] = { id = 13464, kind = "Herb" },
+    ["dreamfoil"] = { id = 13463, kind = "Herb" },
+    ["mountain silversage"] = { id = 13465, kind = "Herb" },
+    ["plaguebloom"] = { id = 13466, kind = "Herb" },
+    ["icecap"] = { id = 13467, kind = "Herb" },
+    ["black lotus"] = { id = 13468, kind = "Herb" },
+    ["felweed"] = { id = 22785, kind = "Herb" },
+    ["dreaming glory"] = { id = 22786, kind = "Herb" },
+    ["ragveil"] = { id = 22787, kind = "Herb" },
+    ["flame cap"] = { id = 22788, kind = "Herb" },
+    ["terocone"] = { id = 22789, kind = "Herb" },
+    ["ancient lichen"] = { id = 22790, kind = "Herb" },
+    ["netherbloom"] = { id = 22791, kind = "Herb" },
+    ["nightmare vine"] = { id = 22792, kind = "Herb" },
+    ["mana thistle"] = { id = 22793, kind = "Herb" },
+    ["goldclover"] = { id = 36901, kind = "Herb" },
+    ["tiger lily"] = { id = 36904, kind = "Herb" },
+    ["talandra's rose"] = { id = 36907, kind = "Herb" },
+    ["adder's tongue"] = { id = 36903, kind = "Herb" },
+    ["lichbloom"] = { id = 36905, kind = "Herb" },
+    ["icethorn"] = { id = 36906, kind = "Herb" },
+    ["frost lotus"] = { id = 36908, kind = "Herb" },
+    -- Mining nodes
+    ["copper vein"] = { id = 2770, kind = "Ore" },
+    ["tin vein"] = { id = 2771, kind = "Ore" },
+    ["silver vein"] = { id = 2775, kind = "Ore" },
+    ["iron deposit"] = { id = 2772, kind = "Ore" },
+    ["gold vein"] = { id = 2776, kind = "Ore" },
+    ["mithril deposit"] = { id = 3858, kind = "Ore" },
+    ["ooze covered mithril deposit"] = { id = 3858, kind = "Ore" },
+    ["truesilver deposit"] = { id = 7911, kind = "Ore" },
+    ["ooze covered truesilver deposit"] = { id = 7911, kind = "Ore" },
+    ["small thorium vein"] = { id = 10620, kind = "Ore" },
+    ["rich thorium vein"] = { id = 10620, kind = "Ore" },
+    ["ooze covered thorium vein"] = { id = 10620, kind = "Ore" },
+    ["ooze covered rich thorium vein"] = { id = 10620, kind = "Ore" },
+    ["dark iron deposit"] = { id = 11370, kind = "Ore" },
+    ["small obsidian chunk"] = { id = 22202, kind = "Ore" },
+    ["large obsidian chunk"] = { id = 22203, kind = "Ore" },
+    ["fel iron deposit"] = { id = 23424, kind = "Ore" },
+    ["adamantite deposit"] = { id = 23425, kind = "Ore" },
+    ["rich adamantite deposit"] = { id = 23425, kind = "Ore" },
+    ["khorium vein"] = { id = 23426, kind = "Ore" },
+    ["cobalt deposit"] = { id = 36909, kind = "Ore" },
+    ["rich cobalt deposit"] = { id = 36909, kind = "Ore" },
+    ["saronite deposit"] = { id = 36912, kind = "Ore" },
+    ["rich saronite deposit"] = { id = 36912, kind = "Ore" },
+    ["titanium vein"] = { id = 36910, kind = "Ore" },
+}
+MarketSync.GATHER_NODE_ITEMS = GATHER_NODE_ITEMS
+
+local function AddGatherNodePriceLines(tooltip)
+    if not MarketSyncDB or not tooltip then return end
+    if MarketSyncDB.EnableTooltipAuctionPrice == false or MarketSyncDB.EnableTooltipNodePrice == false then return end
+    if tooltip.GetItem then
+        local _, itemLink = tooltip:GetItem()
+        if itemLink then return end
+    end
+    if tooltip.GetUnit then
+        local _, unit = tooltip:GetUnit()
+        if unit then return end
+    end
+    local tName = tooltip.GetName and tooltip:GetName()
+    if not tName then return end
+    local left1 = _G[tName .. "TextLeft1"]
+    local title = left1 and left1.GetText and left1:GetText()
+    if not title or (MarketSync.IsSecretValue and MarketSync.IsSecretValue(title)) then return end
+    local clean = tostring(title):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):match("^%s*(.-)%s*$"):lower()
+    local node = GATHER_NODE_ITEMS[clean]
+    if not node then return end
+    local isShift = MarketSync.IsDetailsKeyDown and MarketSync.IsDetailsKeyDown()
+    local stamp = clean .. (isShift and ":shift" or ":norm")
+    if tooltip.MarketSyncNodeStamp == stamp then return end
+    tooltip.MarketSyncNodeStamp = stamp
+
+    local priceInfo = MarketSync.GetItemPriceAndScanInfo
+        and MarketSync.GetItemPriceAndScanInfo(node.id, { allowDataPack = true })
+    if priceInfo and priceInfo.price and priceInfo.price > 0 then
+        local priceStr = MarketSync.FormatMoneyColored and MarketSync.FormatMoneyColored(priceInfo.price)
+            or MarketSync.FormatMoney(priceInfo.price)
+        tooltip:AddDoubleLine(string.format("|cffffd700MarketSync AH (%s):|r", node.kind), priceStr)
+        if isShift then
+            local ageStr = MarketSync.FormatRelativeTime and MarketSync.FormatRelativeTime(priceInfo.scanTime, priceInfo.ageDays) or "Today"
+            tooltip:AddDoubleLine("|cff888888Scanned:|r", string.format("|cffaaaaaa%s (%s)|r", ageStr, priceInfo.source or "MarketSync"))
+        end
+        if tooltip.Show then tooltip:Show() end
+    elseif isShift then
+        tooltip:AddDoubleLine(string.format("|cffffd700MarketSync AH (%s):|r", node.kind), "|cff888888No scan data|r")
+        if tooltip.Show then tooltip:Show() end
+    end
+end
+
 -- Installed at login, after every addon has registered its own hooks.
 -- Both hook paths are installed: the Anniversary client has TooltipDataProcessor,
 -- but its item tooltips never run its callbacks (the hook ran 0 times there),
@@ -4336,6 +4473,9 @@ function MarketSync.InstallPriceTooltip()
     local paths = {}
     if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
         TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, OnTooltipSetItem)
+        if Enum.TooltipDataType.Object then
+            TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Object, AddGatherNodePriceLines)
+        end
         paths[#paths + 1] = "TooltipDataProcessor"
     end
     for _, tip in ipairs({ GameTooltip, ItemRefTooltip }) do
@@ -4344,7 +4484,13 @@ function MarketSync.InstallPriceTooltip()
             if pcall(tip.HookScript, tip, "OnTooltipSetItem", OnTooltipSetItem) then
                 if tip == GameTooltip then paths[#paths + 1] = "OnTooltipSetItem" end
             end
-            pcall(tip.HookScript, tip, "OnTooltipCleared", function(self) self.MarketSyncProcessingItem = nil end)
+            if tip == GameTooltip then
+                pcall(tip.HookScript, tip, "OnShow", AddGatherNodePriceLines)
+            end
+            pcall(tip.HookScript, tip, "OnTooltipCleared", function(self)
+                self.MarketSyncProcessingItem = nil
+                self.MarketSyncNodeStamp = nil
+            end)
         end
     end
     stats.installedVia = #paths > 0 and table.concat(paths, " + ") or nil
@@ -4450,16 +4596,48 @@ function MarketSync.GetItemHistory(dbKey, opts)
     dbKey = ResolveHistoryDBKey(dbKey)
     local source = opts and opts.source or "local"
     local pData, priceData, meta
+    local defaultSource = "Personal"
     if source == "neutral" then
         local rdb = MarketSync.GetRealmDB()
         pData = rdb.NeutralData and rdb.NeutralData[dbKey]
         meta = rdb.NeutralMeta and rdb.NeutralMeta[dbKey]
+        defaultSource = "Neutral"
     elseif source == "datapack" then
         pData = MarketSync.GetDataPackRecord(dbKey)
+        defaultSource = "Data Pack"
     else
-        pData = MarketSyncDB and MarketSync.GetRealmDB and MarketSync.GetRealmDB().PersonalData and MarketSync.GetRealmDB().PersonalData[dbKey]
-        -- Older days live in the MarketSyncHistory addon once Analytics loaded it.
-        if MarketSync.WithArchivedHistory then pData = MarketSync.WithArchivedHistory(pData, "PersonalData", dbKey) end
+        local rdbLocal = MarketSyncDB and MarketSync.GetRealmDB and MarketSync.GetRealmDB() or {}
+        local pRow = rdbLocal.PersonalData and rdbLocal.PersonalData[dbKey]
+        local gRow = rdbLocal.GuildData and rdbLocal.GuildData[dbKey]
+        if MarketSync.WithArchivedHistory then
+            if pRow then pRow = MarketSync.WithArchivedHistory(pRow, "PersonalData", dbKey) end
+            if gRow then gRow = MarketSync.WithArchivedHistory(gRow, "GuildData", dbKey) end
+        end
+        if source == "guild" then
+            pData = gRow
+            defaultSource = "Guild"
+        elseif source == "personal" then
+            pData = pRow
+            defaultSource = (pRow and pRow.source) or "Personal"
+        elseif pRow and gRow then
+            -- Unified view: merge history days from both stores, preferring the
+            -- newer row for overlapping days and attribution.
+            local mergedH = {}
+            local timeOf = MarketSync.GetEntryObservedTime
+            local guildNewer = ((timeOf and timeOf(gRow)) or 0) > ((timeOf and timeOf(pRow)) or 0)
+            local first = guildNewer and pRow or gRow
+            local second = guildNewer and gRow or pRow
+            for dk, hv in pairs(first.h or {}) do mergedH[dk] = hv end
+            for dk, hv in pairs(second.h or {}) do mergedH[dk] = hv end
+            pData = setmetatable({ h = mergedH }, { __index = second })
+            defaultSource = guildNewer and "Guild" or ((pRow.source) or "Personal")
+        elseif gRow then
+            pData = gRow
+            defaultSource = "Guild"
+        else
+            pData = pRow
+            defaultSource = (pRow and pRow.source) or "Personal"
+        end
         priceData = Auctionator and Auctionator.Database and Auctionator.Database.db and Auctionator.Database.db[dbKey]
     end
     if (not priceData or not priceData.h) and (not pData or not pData.h) then return {} end
@@ -4498,7 +4676,9 @@ function MarketSync.GetItemHistory(dbKey, opts)
                                 low = parsed.min,
                                 price = parsed.avg,
                                 quantity = parsed.volume,
-                                source = "Personal",
+                                source = (defaultSource == "Guild" and meta and meta.lastSource
+                                    and (meta.lastSource:match("^([^%-]+)") or meta.lastSource))
+                                    or defaultSource,
                                 timeLabel = timeLabel,
                                 isGranular = false,
                                 isCompact = true,
@@ -4515,11 +4695,14 @@ function MarketSync.GetItemHistory(dbKey, opts)
                             local price = FromBase36(p_b36)
                             local qty = FromBase36(q_b36)
                             if price and price > 0 then
-                                -- Per-day source attribution
-                                local source = "Personal"
-                                if meta and meta.days and meta.days[dayStr] then
+                                -- Per-day source attribution (only override with guild metadata when
+                                -- the row isn't explicitly a Data Pack row).
+                                local source = defaultSource
+                                if defaultSource ~= "Data Pack" and meta and meta.days and meta.days[dayStr] then
                                     local s = MarketSync.UnpackMetaDay and MarketSync.UnpackMetaDay(meta.days[dayStr])
                                     if s then source = s:match("^([^%-]+)") or s end
+                                elseif defaultSource == "Guild" and meta and meta.lastSource then
+                                    source = meta.lastSource:match("^([^%-]+)") or meta.lastSource
                                 end
 
                                 table.insert(history, {
@@ -4551,12 +4734,12 @@ function MarketSync.GetItemHistory(dbKey, opts)
                 local lowPrice = priceData.l and priceData.l[dayStr] or highPrice
                 local qty = priceData.a and priceData.a[dayStr] or 0
 
-                local source = "Personal"
-                if meta and meta.days and meta.days[dayStr] then
+                local source = defaultSource
+                if defaultSource ~= "Data Pack" and meta and meta.days and meta.days[dayStr] then
                     local s = MarketSync.UnpackMetaDay and MarketSync.UnpackMetaDay(meta.days[dayStr])
                     if s then source = s:match("^([^%-]+)") or s end
-                elseif day == (MarketSync.GetCurrentScanDay and MarketSync.GetCurrentScanDay() or 0) then
-                    source = "Personal"
+                elseif defaultSource == "Guild" and meta and meta.lastSource then
+                    source = meta.lastSource:match("^([^%-]+)") or meta.lastSource
                 end
 
                 table.insert(history, {
@@ -4589,9 +4772,30 @@ end
 function MarketSync.GetGranularHistory(dbKey)
     dbKey = ResolveHistoryDBKey(dbKey)
     local realmDB = MarketSync.GetRealmDB and MarketSync.GetRealmDB()
-    local pData = realmDB and realmDB.PersonalData and realmDB.PersonalData[dbKey]
-    if MarketSync.WithArchivedHistory then pData = MarketSync.WithArchivedHistory(pData, "PersonalData", dbKey) end
-    if not pData or not pData.h then return {} end
+    local pRow = realmDB and realmDB.PersonalData and realmDB.PersonalData[dbKey]
+    local gRow = realmDB and realmDB.GuildData and realmDB.GuildData[dbKey]
+    if MarketSync.WithArchivedHistory then
+        if pRow then pRow = MarketSync.WithArchivedHistory(pRow, "PersonalData", dbKey) end
+        if gRow then gRow = MarketSync.WithArchivedHistory(gRow, "GuildData", dbKey) end
+    end
+    local mergedH = {}
+    local hasAny = false
+    if pRow and type(pRow.h) == "table" then
+        for dayStr, histStr in pairs(pRow.h) do
+            mergedH[dayStr] = histStr
+            hasAny = true
+        end
+    end
+    if gRow and type(gRow.h) == "table" then
+        for dayStr, histStr in pairs(gRow.h) do
+            if not mergedH[dayStr] or #tostring(histStr) > #tostring(mergedH[dayStr]) then
+                mergedH[dayStr] = histStr
+            end
+            hasAny = true
+        end
+    end
+    if not hasAny then return {} end
+    local pData = { h = mergedH }
 
     local FromBase36 = MarketSync.FromBase36
     local points = {}
